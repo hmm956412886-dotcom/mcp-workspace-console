@@ -1,0 +1,9 @@
+/* Placeholder to ensure Vite emits a CSS asset for StyleX aggregation. */
+:root {
+  --stylex-injection: 0;
+}
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}

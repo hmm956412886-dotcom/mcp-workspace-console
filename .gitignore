@@ -1,0 +1,19 @@
+# Local runtime, secrets, and state (never commit)
+oauth-password.txt
+oauth-token-secret.txt
+projects.json
+logs/
+*.log
+*.png
+
+# Binaries & virtualenvs
+cloudflared.exe
+.venv/
+uv-cache/
+__pycache__/
+*.pyc
+
+# Frontend build & dependencies
+console-ui/node_modules/
+console-ui/dist/
+console-ui/.vite/
