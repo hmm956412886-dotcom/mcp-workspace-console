@@ -72,9 +72,13 @@ https://your-device.tailxxxx.ts.net:8443 (Funnel on)
 
 > 提示：`--bg` 参数会让该转发规则持久化保存，以后重启电脑后只要 Tailscale 启动就会自动生效，**不需要再次执行**。
 
-### 第 4 步：构建或打开桌面客户端 `BridgeClient.exe`
+### 第 4 步：直接下载预编译桌面版（推荐）或从源码构建
 
-#### 如果你是自己从源码构建（需 Node.js 20+ 与上游运行包）
+#### 方式 1：直接下载现成 `.exe` 运行包（最省事，免编译）
+
+前往本仓库的 **[GitHub Releases 页面](https://github.com/hmm956412886-dotcom/mcp-workspace-console/releases/latest)**，下载 `LocalBridge-BoardUI-v1.0.2-win-x64.zip` 并解压到任意英文路径（例如 `D:\Apps\LocalBridge`），直接双击 **`BridgeClient.exe`** 即可启动。
+
+#### 方式 2：自己从源码构建（需 Node.js 20+ 与上游运行包）
 
 ```powershell
 # 1. 安装前端依赖
