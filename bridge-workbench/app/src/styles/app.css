@@ -1,0 +1,61 @@
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+@import "./globals.css";
+
+@layer base {
+  :root {
+    --font-inter: "Inter Variable", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+    --font-mono-source: "JetBrains Mono Variable", Consolas, monospace;
+
+    /* Override BoardUI accent ramp -> Apple Obsidian / Graphite Monochrome */
+    --color-accent-50: #fafafa;
+    --color-accent-100: #f4f4f5;
+    --color-accent-200: #e4e4e7;
+    --color-accent-300: #d4d4d8;
+    --color-accent-400: #3f3f46;
+    --color-accent-500: #27272a;
+    --color-accent-600: #18181b;
+    --color-accent-700: #09090b;
+    --color-accent-800: #09090b;
+    --color-accent-900: #09090b;
+    --color-accent-950: #09090b;
+
+    --shadow-nav-selected:
+      0 0 0 1px rgba(24, 24, 27, 0.92),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.16),
+      0 2px 6px 0 rgba(0, 0, 0, 0.14);
+  }
+
+  .dark {
+    /* Dark mode: refined Frosted Titanium monochrome accent */
+    --color-accent-400: #52525b;
+    --color-accent-500: #3f3f46;
+    --color-accent-600: #27272a;
+    --color-accent-700: #18181b;
+
+    --shadow-nav-selected:
+      0 0 0 1px rgba(255, 255, 255, 0.14),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.12),
+      0 4px 12px 0 rgba(0, 0, 0, 0.36);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+  }
+}
+
+/* Apple-native glass vibrancy on floating sidebar & sticky header */
+.glass-sidebar {
+  background: color-mix(in srgb, var(--color-background-primary-default) 88%, transparent);
+  backdrop-filter: blur(26px) saturate(160%);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+}
+
+.glass-header {
+  background: color-mix(in srgb, var(--color-background-secondary-default) 82%, transparent);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+}
