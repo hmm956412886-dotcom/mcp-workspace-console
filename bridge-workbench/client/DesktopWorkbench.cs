@@ -37,8 +37,15 @@ sealed partial class DesktopWorkbench : Form
 
     internal DesktopWorkbench() {
         Text = "Omni Local Bridge · 安全控制工作台";
-        MinimumSize = new Size(840, 580);
-        ClientSize = new Size(1240, 900);
+        var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+        int minW = Math.Min(780, Math.Max(640, workArea.Width - 40));
+        int minH = Math.Min(540, Math.Max(460, workArea.Height - 40));
+        int initW = Math.Min(1160, Math.Max(minW, (int)(workArea.Width * 0.80)));
+        int initH = Math.Min(760, Math.Max(minH, (int)(workArea.Height * 0.84)));
+        initW = Math.Min(initW, workArea.Width - 32);
+        initH = Math.Min(initH, workArea.Height - 32);
+        MinimumSize = new Size(minW, minH);
+        Size = new Size(initW, initH);
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
         BackColor = Color.FromArgb(247, 247, 247);
