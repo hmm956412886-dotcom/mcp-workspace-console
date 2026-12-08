@@ -76,6 +76,22 @@ sealed partial class DesktopWorkbench : Form
         } catch { }
     }
 
+    // Silently wake Tailscale client/service on startup if installed & not running (never modifies Tailscale config)
+    void EnsureTailscaleRunning() {
+        Task.Run(() => {
+            try {
+                string ipn = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale-ipn.exe");
+                if (!File.Exists(ipn)) return;
+                if (Process.GetProcessesByName("tailscale-ipn").Length > 0) return;
+                Process.Start(new ProcessStartInfo {
+                    FileName = ipn,
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Minimized
+                });
+            } catch { }
+        });
+    }
+
     Control CreateTitleBar() {
         var bar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Color.FromArgb(249, 250, 248) };
         var name = new Label {
@@ -124,6 +140,7 @@ sealed partial class DesktopWorkbench : Form
 
 
     async void OpenWorkbench(object sender, EventArgs args) {
+        EnsureTailscaleRunning();
         try {
             string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Omni Local Bridge", "Workbench");
@@ -197,7 +214,7 @@ sealed partial class DesktopWorkbench : Form
                     }
                     ChooseInstance();
                     args.Response = Response(200, json.Serialize(new { ok = true }));
-                } else if (route == "POST /desktop/start") {
+                } else if (route == "POST /desktop/start") { EnsureTailscaleRunning();
                     StartExistingInstance();
                     args.Response = Response(200, json.Serialize(new { ok = true }));
                 } else if (route == "POST /desktop/windows-mcp-download") {

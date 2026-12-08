@@ -54,8 +54,12 @@ try {
     & $compiler @args
     if ($LASTEXITCODE -ne 0) { throw 'C# compilation failed.' }
 
-    if (Test-Path -LiteralPath $Output) { Remove-Item -LiteralPath $Output -Recurse -Force }
-    Move-Item -LiteralPath $runtime -Destination $Output
+    if (Test-Path -LiteralPath $Output) {
+        # Safe in-place update: preserve .state, node_modules, .venv, and workspaces
+        Copy-Item -LiteralPath $entry -Destination (Join-Path $Output 'BridgeClient.exe') -Force
+    } else {
+        Move-Item -LiteralPath $runtime -Destination $Output
+    }
     Get-Item -LiteralPath (Join-Path $Output 'BridgeClient.exe') | Select-Object FullName, Length, LastWriteTime
 } finally {
     if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
