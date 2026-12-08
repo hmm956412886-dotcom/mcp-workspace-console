@@ -81,7 +81,7 @@ type NavTab = 'overview' | 'connect' | 'permissions' | 'setup';
 type ConnectionMode = 'local' | 'quick' | 'existing';
 type AuditFilter = 'all' | 'ok' | 'err';
 
-const CAPABILITIES = ['文件索引与查找', '批量分页读取', '中文 UTF-8 命令'];
+const CAPABILITIES = ['文件索引与查找', '批量分页读取', '图片预览 (ChatGPT)', '中文 UTF-8 命令'];
 const FIRST_PROMPT =
   '请用当前选中的本地桥读取工作区里的「首测.txt」，只返回文件正文。若找不到文件，请告诉我，不要创建文件。';
 
@@ -692,14 +692,14 @@ export default function App() {
         <div className="mb-2.5 border-b border-separator-border px-3 pb-3 pt-2">
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-[14.5px] font-semibold tracking-tight text-text-primary">
-              Gemini Bridge
+              Local Bridge
             </span>
             <span className="rounded-md bg-background-secondary-default px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-text-secondary">
               v1.0.2
             </span>
           </div>
-          <div className="mt-1 truncate text-[11.5px] text-text-secondary">
-            {status?.ok ? `本地端口 ${status.bridgePort}` : '本地工作台'}
+          <div className="mt-1 truncate text-[11.5px] text-text-secondary" title="Gemini + ChatGPT 二合一工作台">
+            {status?.ok ? `Gemini + GPT · 端口 ${status.bridgePort}` : 'Gemini + ChatGPT 二合一'}
           </div>
         </div>
 
@@ -1202,7 +1202,7 @@ export default function App() {
                   <div>
                     <h2 className="text-[15px] font-semibold text-text-primary">复制地址与授权密码</h2>
                     <p className="text-[12.5px] text-text-secondary">
-                      在网页端 AI 新建 MCP Connector 并填入下方凭证。
+                      Gemini 与 ChatGPT 网页端共用同一个 MCP 地址与授权密码（自动按客户端适配能力）。
                     </p>
                   </div>
                 </div>

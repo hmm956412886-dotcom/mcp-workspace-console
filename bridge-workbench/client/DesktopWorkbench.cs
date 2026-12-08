@@ -217,16 +217,13 @@ sealed partial class DesktopWorkbench : Form
                 } else if (route == "POST /api/select-folder") {
                     Activate();
                     BringToFront();
-                    string picked = "";
-                    using (var picker = new FolderBrowserDialog { Description = "选择文件夹", ShowNewFolderButton = true }) {
-                        if (picker.ShowDialog(this) == DialogResult.OK) picked = picker.SelectedPath;
-                    }
+                    string picked = NativeFolderPicker.Show(this, "选择文件夹");
                     args.Response = Response(200, json.Serialize(new { ok = true, path = picked }));
                 } else if (route == "POST /desktop/choose") {
                     Activate();
                     BringToFront();
                     if (IsFree) {
-                        args.Response = Response(200, json.Serialize(new { ok = true, path = ChooseWorkspace() }));
+                        args.Response = Response(200, json.Serialize(new { ok = true, path = NativeFolderPicker.Show(this, "选择项目工作区文件夹") }));
                         return;
                     }
                     ChooseInstance();

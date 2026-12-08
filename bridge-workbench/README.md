@@ -8,7 +8,8 @@
 
 - **BoardUI 原生组件 + 内置字体**：采用 BoardUI 官方组件源码与 `RemixIcon` 图标，内置打包 `Inter Variable` 与 `JetBrains Mono Variable` 字体，完全离线渲染，告别系统默认字体发虚。
 - **苹果石墨灰 / 钛灰极简配色**：支持一键切换浅色/深色主题，并与 Windows 11 原生标题栏实时同步变色。
-- **Windows 11 原生窗口体验**：支持四边八角自由拉伸、原生大圆角、柔和阴影与 Snap 贴靠分屏。
+- **Gemini + ChatGPT 单后端二合一**：只需运行 1 个本地服务与 1 条 Tailscale Funnel 通道，Gemini 与 ChatGPT 网页端共用同一个 MCP 地址与授权密码；服务端会自动识别客户端类型（ChatGPT 自动开启本地图片预览，Gemini 自动隐藏不兼容资源）。
+- **Windows 11 原生窗口与资源管理器选框**：支持自适应屏幕比例居中打开、四边八角自由拉伸、原生大圆角、柔和阴影、Snap 贴靠分屏，以及现代 Windows 文件资源管理器风格的「选择文件夹」弹窗。
 - **启动自动唤醒 Tailscale（不动你的任何 Tailscale 配置）**：打开 `BridgeClient.exe` 或点击「启动本地桥」时，若检测到本机已安装 Tailscale 且未运行，会在后台静默拉起 Tailscale 客户端，**无需每次手动先开 Tailscale**，也不会修改你的任何 Tailscale 账号、路由或 Funnel 配置。
 
 ---

@@ -48,6 +48,7 @@ try {
     $args += $refs | ForEach-Object { "/reference:$_" }
     $args += @(
         $localDesktop,
+        (Join-Path $PSScriptRoot 'client\NativeFolderPicker.cs'),
         (Join-Path $upstreamClient 'DesktopSetup.cs'),
         (Join-Path $upstreamClient 'RouteCheck.cs')
     )
@@ -59,6 +60,11 @@ try {
         Copy-Item -LiteralPath $entry -Destination (Join-Path $Output 'BridgeClient.exe') -Force
     } else {
         Move-Item -LiteralPath $runtime -Destination $Output
+    }
+    # Deploy unified Gemini + ChatGPT single-backend files
+    $unifiedSrc = Join-Path $PSScriptRoot 'server-unified'
+    if (Test-Path -LiteralPath $unifiedSrc) {
+        Copy-Item -Path (Join-Path $unifiedSrc '*') -Destination (Join-Path $Output 'src') -Force
     }
     Get-Item -LiteralPath (Join-Path $Output 'BridgeClient.exe') | Select-Object FullName, Length, LastWriteTime
 } finally {
