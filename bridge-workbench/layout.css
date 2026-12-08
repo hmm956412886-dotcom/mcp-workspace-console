@@ -1,0 +1,107 @@
+.bridge-board {
+  --ink: #23272d;
+  --muted: #626b78;
+  --line: #dce1e7;
+  --paper: #fff;
+  --rail: #f5f6f8;
+  --hover: #eceff3;
+  --accent: #245ad4;
+  --selected: #e6eeff;
+  --blue-ink: #1848ac;
+  background: var(--paper);
+  color: var(--ink);
+  font: 13px/1.5 system-ui, "Microsoft YaHei UI", sans-serif;
+}
+.bridge-board [hidden] { display: none !important; }
+.bridge-board .desktop-layout {
+  grid-template-columns: 200px minmax(0, 1fr);
+  height: 100vh;
+}
+.bridge-board .desktop-nav {
+  background: var(--rail);
+  padding: 18px 10px;
+}
+.bridge-board .brandbar { gap: 8px; flex-wrap: wrap; padding: 0 5px 16px; font-size: 14px; letter-spacing: 0; }
+.bridge-board .brandbar small { flex-basis: 100%; margin-left: 32px; font-size: 11px; }
+.bridge-board .brandmark { width: 24px; height: 24px; border-radius: 6px; flex: none; }
+.bridge-board .brandmark::before { left: 3px; top: 11px; width: 8px; height: 5px; }
+.bridge-board .brandmark::after { left: 9px; top: 6px; width: 8px; height: 5px; }
+.bridge-board .desktop-nav button { padding: 8px 10px; border-radius: 6px; }
+.bridge-board .desktop-nav button:hover { background: var(--hover); filter: none; }
+.bridge-board .desktop-nav button[aria-current="page"] { background: var(--selected); color: var(--blue-ink); }
+.bridge-board .desktop-view { padding: 0; min-height: 0; }
+.bridge-board #desktopHome { max-width: none; min-height: 100%; gap: 0; }
+.bridge-board #desktopHome > .top {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  min-height: 0;
+  padding: 12px 18px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  overflow: visible;
+}
+.bridge-board #desktopHome > .top::after { display: none; }
+.bridge-board .card { padding: 16px 18px; border: 0; border-radius: 0; box-shadow: none; background: var(--paper); }
+.bridge-board h1 { font-size: 17px; letter-spacing: 0; }
+.bridge-board h2 { font-size: 15px; letter-spacing: 0; }
+.bridge-board h3 { font-size: 14px; }
+.bridge-board .sub { margin-top: 5px; color: var(--muted); overflow-wrap: anywhere; }
+.bridge-board .badge { background: var(--rail); color: var(--muted); }
+.bridge-board .ok-badge { background: #e7f5ed; color: #18643d; }
+.bridge-board .paused-badge { background: #fff0e9; color: #8e4127; }
+.bridge-board .msg.show { margin: 10px 18px 0; }
+.bridge-board .board-columns { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(245px, 29%); }
+.bridge-board .board-work, .bridge-board .board-inspector { min-width: 0; }
+.bridge-board .board-inspector { border-left: 1px solid var(--line); background: var(--rail); }
+.bridge-board .board-inspector > .card { position: sticky; top: 86px; background: inherit; }
+.bridge-board .board-inspector .tri-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.bridge-board .tri-box { background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 12px 0; }
+.bridge-board .tri-box button { margin-top: 8px; }
+.bridge-board .tri-box p:empty { display: none; }
+.bridge-board #liveRoute { margin-top: 4px; font-size: 12px; }
+.bridge-board .board-page > .card + .card { border-top: 1px solid var(--line); }
+.bridge-board .board-page .row { flex-wrap: wrap; align-items: start; }
+.bridge-board .board-page .row > input,
+.bridge-board .board-page .row > select { flex: 1 1 175px; }
+.bridge-board .board-caption { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+.bridge-board .board-table-scroll { overflow-x: auto; margin-top: 12px; }
+.bridge-board .board-table-scroll table { min-width: 385px; }
+.bridge-board th { background: var(--rail); color: var(--muted); }
+.bridge-board .board-guide { margin: 0 18px 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.bridge-board summary { cursor: pointer; font-weight: 600; }
+.bridge-board .step-chip, .bridge-board .cap-tag { background: var(--rail); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+.bridge-board button, .bridge-board .board-service > summary { border-color: var(--line); border-radius: 6px; padding: 5px 9px; }
+.bridge-board button:not([class]), .bridge-board .btn-ghost, .bridge-board .btn-sm { background: var(--paper); }
+.bridge-board .btn-blue, .bridge-board .btn-green, .bridge-board .actions .btn-blue { background: var(--accent); color: white; }
+.bridge-board #shutdownBtn { color: #932e2c !important; border-color: var(--line) !important; }
+.bridge-board .board-service { position: relative; }
+.bridge-board .board-service > summary { border: 1px solid var(--line); white-space: nowrap; }
+.bridge-board .board-service-menu {
+  position: absolute; top: calc(100% + 5px); right: 0; z-index: 2;
+  display: grid; gap: 4px; padding: 5px; background: var(--paper);
+  border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 16px #23272d20;
+}
+.bridge-board input, .bridge-board select, .bridge-board textarea { border-color: var(--line); border-radius: 6px; background: var(--paper); }
+.bridge-board input[readonly] { background: var(--rail); }
+.bridge-board button:focus-visible, .bridge-board input:focus-visible, .bridge-board select:focus-visible,
+.bridge-board textarea:focus-visible, .bridge-board summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bridge-board #desktopSetup { margin: 0; max-width: 950px; }
+.bridge-board .setup-section { border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; padding: 14px 0; }
+.bridge-board .setup-section pre { overflow-wrap: anywhere; }
+@media (max-width: 1050px) {
+  .bridge-board .desktop-layout { grid-template-columns: 164px minmax(0, 1fr); }
+  .bridge-board .board-inspector > .card { position: static; }
+}
+@media (max-width: 760px) {
+  .bridge-board .desktop-layout { display: block; height: auto; overflow: visible; }
+  .bridge-board .desktop-nav { flex-direction: row; flex-wrap: wrap; gap: 4px; padding: 7px 10px; border: 0; border-bottom: 1px solid var(--line); }
+  .bridge-board .brandbar { flex-basis: 100%; padding-bottom: 3px; }
+  .bridge-board .brandbar small { flex-basis: auto; margin-left: 0; }
+  .bridge-board .desktop-nav button { padding: 5px 7px; }
+  .bridge-board #desktopHome > .top { position: static; }
+  .bridge-board .board-columns { display: flex; flex-direction: column; }
+  .bridge-board .board-inspector { border-left: 0; border-top: 1px solid var(--line); }
+}
