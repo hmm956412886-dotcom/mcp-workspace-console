@@ -889,7 +889,14 @@ export default function App() {
                         : `端口 ${status.bridgePort}`}
                   </div>
                   <div className="mt-2 flex items-center justify-between text-[12px] text-text-secondary">
-                    <span className="truncate">
+                    <span
+                      className="truncate"
+                      title={
+                        status?.ok
+                          ? `PID ${status.pid} · 已运行 ${status.uptimeSec ?? 0}s`
+                          : '点击右上角启动本地桥'
+                      }
+                    >
                       {status?.ok
                         ? `PID ${status.pid} · 已运行 ${status.uptimeSec ?? 0}s`
                         : '点击右上角启动本地桥'}
@@ -916,8 +923,11 @@ export default function App() {
                             ? '固定 HTTPS 就绪'
                             : '仅本机回环'}
                   </div>
-                  <div className="mt-2 flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-[11.5px] text-text-secondary">
+                  <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
+                    <span
+                      className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-text-secondary"
+                      title={liveRoute}
+                    >
                       {liveRoute}
                     </span>
                     {status?.restartRequired || status?.runtimeProblems?.tunnel ? (
@@ -960,8 +970,18 @@ export default function App() {
                   >
                     {folderBasename(status?.settings?.workspace || '')}
                   </div>
-                  <div className="mt-2 flex items-center justify-between gap-2">
-                    <span className="truncate text-[12px] text-text-secondary">
+                  <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
+                    <span
+                      className="min-w-0 flex-1 truncate text-[12px] text-text-secondary"
+                      title={
+                        workspaceWarning ||
+                        (status?.ok
+                          ? `${status.settings.permissionMode} · ${
+                              status.settings.approvalMode === 'auto' ? '允许命令' : '禁止命令'
+                            }`
+                          : '等待连接')
+                      }
+                    >
                       {workspaceWarning
                         ? '目录不可访问'
                         : status?.ok
@@ -1070,12 +1090,18 @@ export default function App() {
                       {filteredAudit.map((entry, idx) => (
                         <TableRow key={`${entry.at}-${entry.tool}-${idx}`}>
                           <TableCell>
-                            <span className="font-mono text-[12px] text-text-secondary">
+                            <span
+                              className="font-mono text-[12px] text-text-secondary"
+                              title={new Date(entry.at).toLocaleString()}
+                            >
                               {new Date(entry.at).toLocaleTimeString()}
                             </span>
                           </TableCell>
                           <TableCell>
-                            <span className="font-mono text-[12.5px] font-medium text-text-primary">
+                            <span
+                              className="block max-w-[180px] truncate font-mono text-[12.5px] font-medium text-text-primary"
+                              title={entry.tool}
+                            >
                               {entry.tool}
                             </span>
                           </TableCell>
@@ -1090,7 +1116,10 @@ export default function App() {
                             </span>
                           </TableCell>
                           <TableCell>
-                            <span className="block max-w-[360px] truncate text-[12.5px] text-text-secondary">
+                            <span
+                              className="block max-w-[320px] truncate text-[12.5px] text-text-secondary"
+                              title={entry.reason || entry.summary || ''}
+                            >
                               {entry.reason || entry.summary || '—'}
                             </span>
                           </TableCell>
@@ -1185,8 +1214,9 @@ export default function App() {
                       <InputBase
                         readOnly
                         value={status?.mcpUrl || ''}
+                        title={status?.mcpUrl || ''}
                         placeholder="请先完成 Step 1 配置 HTTPS 通道"
-                        className="flex-1 font-mono"
+                        className="min-w-0 flex-1 font-mono"
                       />
                       <Button
                         variant="primary"
@@ -1440,7 +1470,10 @@ export default function App() {
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <RiFolder3Line className="size-4 shrink-0 text-text-primary" />
-                            <span className="truncate font-mono text-[12.5px] text-text-primary">
+                            <span
+                              className="truncate font-mono text-[12.5px] text-text-primary"
+                              title={dir}
+                            >
                               {dir}
                             </span>
                           </div>

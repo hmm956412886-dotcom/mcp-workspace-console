@@ -207,7 +207,17 @@ sealed partial class DesktopWorkbench : Form
                     args.Response = Response(200, json.Serialize(await RecoverSettings()));
                 } else if (IsFree && route == "POST /desktop/install") {
                     args.Response = Response(200, json.Serialize(await RunSetup(args.Request.Content)));
+                } else if (route == "POST /api/select-folder") {
+                    Activate();
+                    BringToFront();
+                    string picked = "";
+                    using (var picker = new FolderBrowserDialog { Description = "选择文件夹", ShowNewFolderButton = true }) {
+                        if (picker.ShowDialog(this) == DialogResult.OK) picked = picker.SelectedPath;
+                    }
+                    args.Response = Response(200, json.Serialize(new { ok = true, path = picked }));
                 } else if (route == "POST /desktop/choose") {
+                    Activate();
+                    BringToFront();
                     if (IsFree) {
                         args.Response = Response(200, json.Serialize(new { ok = true, path = ChooseWorkspace() }));
                         return;

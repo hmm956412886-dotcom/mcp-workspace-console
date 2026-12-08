@@ -76,42 +76,36 @@ export interface ButtonLinkProps
 
 const styles = sortCx({
   base: [
-    "inline-flex items-center justify-center gap-0.5 whitespace-nowrap overflow-hidden",
+    "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap",
     "font-sans select-none cursor-pointer",
     "button-press-motion",
     "outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-border-focus-ring",
     "disabled:cursor-not-allowed aria-disabled:cursor-not-allowed",
   ].join(" "),
 
-  // Base shape per size (used when label is present OR medium icon-only).
+  // Base shape per size (tuned for both Latin and CJK labels with comfortable breathing room).
   size: {
-    medium: "h-9 rounded-2lg p-2 text-body-medium",
-    small:  "h-8 rounded-lg px-2 py-1.5 text-body-medium",
-    xs:     "h-6 rounded-sm px-2 text-caption-1-semibold",
+    medium: "h-9 rounded-2lg px-3.5 py-2 text-body-medium",
+    small:  "h-8 rounded-lg px-3 py-1.5 text-[13px] font-medium",
+    xs:     "h-7 rounded-md px-2.5 py-1 text-[12px] font-medium",
   },
 
-  // Icon-only override:
-  //   Medium → keep p-2; w expands from content (8+20+8 = 36) → square.
-  //   Small  → Figma forces 32×32 even though 8+18+8=34, so we hard-set size-8
-  //            and zero the padding; the inner flex centers the 18px icon.
-  //   Xs     → forces 24×24, content-centered — used for the calendar
-  //            template's edit-icon buttons (timezone/participants/reminder).
   iconOnlySize: {
-    medium: "",                // base size already produces 36×36 with a 20px icon
-    small:  "size-8 p-0",      // hard 32×32, content-centered
-    xs:     "size-6 p-0",      // hard 24×24, content-centered
+    medium: "size-9 p-0",
+    small:  "size-8 p-0",
+    xs:     "size-7 p-0",
   },
 
   icon: {
-    medium: "size-5 shrink-0",        // 20px
-    small:  "size-[18px] shrink-0",   // 18px
-    xs:     "size-3.5 shrink-0",      // 14px
+    medium: "size-[18px] shrink-0",
+    small:  "size-4 shrink-0",
+    xs:     "size-3.5 shrink-0",
   },
 
   label: {
-    medium: "inline-flex items-center justify-center px-1 shrink-0",    // px=4
-    small:  "inline-flex items-center justify-center px-0.5 shrink-0",  // px=2
-    xs:     "inline-flex items-center justify-center px-0.5 shrink-0",  // px=2
+    medium: "inline-flex items-center justify-center shrink-0",
+    small:  "inline-flex items-center justify-center shrink-0",
+    xs:     "inline-flex items-center justify-center shrink-0",
   },
 
   variant: {
