@@ -8,6 +8,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -22,6 +23,10 @@ sealed partial class DesktopWorkbench : Form
         "POST /api/owner", "POST /api/select-folder", "POST /api/settings", "POST /api/pause", "POST /api/desktop-tools",
         "POST /api/rollback", "POST /api/license", "POST /api/restart", "POST /api/shutdown"
     };
+    static readonly string[] WatchIgnoreSegments = {
+        "\\node_modules\\", "\\.git\\objects\\", "\\.git\\logs\\", "\\dist\\", "\\build\\", "\\.state\\", "\\bin\\", "\\obj\\", "\\.next\\", "\\.venv\\", "\\__pycache__\\"
+    };
+
     readonly JavaScriptSerializer json = new JavaScriptSerializer();
     readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill };
     readonly HttpClient local = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) {
@@ -33,6 +38,12 @@ sealed partial class DesktopWorkbench : Form
         "Omni Local Bridge", "window-state.json");
     readonly string product;
     readonly string page;
+    readonly Dictionary<string, Func<Dictionary<string, object>, Task<object>>> desktopRoutes;
+    readonly object watchLock = new object();
+
+    FileSystemWatcher fsWatcher;
+    System.Threading.Timer fsDebounce;
+    string watchedRoot = "";
     string state;
     string probedUrl;
     string probeReport;
@@ -45,10 +56,8 @@ sealed partial class DesktopWorkbench : Form
         var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
         int minW = Math.Min((int)Math.Round(760 * dpiScale), Math.Max(600, workArea.Width - 40));
         int minH = Math.Min((int)Math.Round(540 * dpiScale), Math.Max(440, workArea.Height - 40));
-        int initW = Math.Min((int)Math.Round(1120 * dpiScale), Math.Max(minW, (int)(workArea.Width * 0.80)));
-        int initH = Math.Min((int)Math.Round(740 * dpiScale), Math.Max(minH, (int)(workArea.Height * 0.84)));
-        initW = Math.Min(initW, workArea.Width - 32);
-        initH = Math.Min(initH, workArea.Height - 32);
+        int initW = Math.Min(Math.Min((int)Math.Round(1120 * dpiScale), Math.Max(minW, (int)(workArea.Width * 0.80))), workArea.Width - 32);
+        int initH = Math.Min(Math.Min((int)Math.Round(740 * dpiScale), Math.Max(minH, (int)(workArea.Height * 0.84))), workArea.Height - 32);
         MinimumSize = new Size(minW, minH);
         Size = new Size(initW, initH);
         StartPosition = FormStartPosition.CenterScreen;
@@ -67,20 +76,146 @@ sealed partial class DesktopWorkbench : Form
             File.Exists(binding) ? File.ReadAllText(binding).Trim() : "";
         using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Workbench.html"))
         using (var reader = new StreamReader(stream)) page = reader.ReadToEnd();
+        desktopRoutes = BuildDesktopRoutes();
         Controls.Add(view);
         HandleCreated += delegate { ApplyWindowChrome(currentDark); };
-        FormClosing += delegate { SaveWindowState(); };
+        FormClosing += delegate { StopWatcher(); SaveWindowState(); };
         Shown += OpenWorkbench;
+    }
+
+    Dictionary<string, Func<Dictionary<string, object>, Task<object>>> BuildDesktopRoutes() {
+        return new Dictionary<string, Func<Dictionary<string, object>, Task<object>>>(StringComparer.Ordinal) {
+            { "GET /desktop/environment", _ => Task.FromResult<object>(new {
+                firstSetup = IsFree,
+                configured = File.Exists(Path.Combine(state, "settings.json")) || (IsFree && File.Exists(SettingsBackup)),
+                controlReady = File.Exists(Path.Combine(state, "native-client.key")),
+                startupProblem = LastStartProblem(), settingsDamaged = SettingsDamaged(), product = product
+            }) },
+            { "GET /desktop/projects", _ => Task.FromResult(ProjectInspector.LoadProjectsRegistry(json)) },
+            { "POST /desktop/projects", body => {
+                var list = new List<string>();
+                object rawArr;
+                if (body.TryGetValue("projects", out rawArr) && rawArr is System.Collections.IEnumerable) {
+                    foreach (var item in (System.Collections.IEnumerable)rawArr)
+                        if (item != null) list.Add(Convert.ToString(item));
+                }
+                return Task.FromResult(ProjectInspector.SaveProjectsRegistry(json, list));
+            } },
+            { "POST /desktop/watch", body => {
+                UpdateWatcher(GetStr(body, "root"));
+                return Task.FromResult<object>(new { ok = true, watching = watchedRoot });
+            } },
+            { "POST /desktop/fs/list", body => Task.Run(() => ProjectInspector.ListDirectory(GetStr(body, "root"), GetStr(body, "relPath"), GetBool(body, "showHidden"))) },
+            { "POST /desktop/fs/read", body => Task.Run(() => ProjectInspector.ReadFile(GetStr(body, "root"), GetStr(body, "relPath"))) },
+            { "POST /desktop/fs/open", body => Task.Run(() => ProjectInspector.OpenPath(GetStr(body, "path"), GetStr(body, "mode"))) },
+            { "POST /desktop/git/summary", body => {
+                string root = GetStr(body, "root");
+                bool force = GetBool(body, "force");
+                if (!String.IsNullOrWhiteSpace(root)) UpdateWatcher(root);
+                return Task.Run(() => ProjectInspector.GetGitSummary(root, force));
+            } },
+            { "POST /desktop/git/diff", body => Task.Run(() => ProjectInspector.GetGitDiff(GetStr(body, "root"), GetStr(body, "filePath"), GetBool(body, "untracked"))) },
+            { "POST /desktop/git/commit-files", body => Task.Run(() => ProjectInspector.GetCommitFiles(GetStr(body, "root"), GetStr(body, "commitHash"))) },
+            { "POST /desktop/git/commit-diff", body => Task.Run(() => ProjectInspector.GetCommitFileDiff(GetStr(body, "root"), GetStr(body, "commitHash"), GetStr(body, "filePath"))) },
+            { "POST /desktop/git/revert", body => Task.Run(() => ProjectInspector.RevertGitFile(GetStr(body, "root"), GetStr(body, "filePath"), GetBool(body, "untracked"))) },
+            { "POST /desktop/open-url", body => {
+                Uri parsed;
+                if (Uri.TryCreate(GetStr(body, "url"), UriKind.Absolute, out parsed) && (parsed.Scheme == "http" || parsed.Scheme == "https")) {
+                    Process.Start(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true });
+                    return Task.FromResult<object>(new { ok = true });
+                }
+                return Task.FromResult<object>(new { ok = false, error = "无效的网址。" });
+            } },
+            { "POST /api/select-folder", _ => {
+                Activate(); BringToFront();
+                return Task.FromResult<object>(new { ok = true, path = NativeFolderPicker.Show(this, "选择文件夹") });
+            } },
+            { "POST /desktop/choose", _ => {
+                Activate(); BringToFront();
+                if (IsFree) return Task.FromResult<object>(new { ok = true, path = NativeFolderPicker.Show(this, "选择项目工作区文件夹") });
+                ChooseInstance();
+                return Task.FromResult<object>(new { ok = true });
+            } },
+            { "POST /desktop/start", _ => {
+                EnsureTailscaleRunning();
+                StartExistingInstance();
+                return Task.FromResult<object>(new { ok = true });
+            } },
+            { "POST /desktop/windows-mcp-download", _ => {
+                Process.Start(new ProcessStartInfo("https://pypi.org/project/windows-mcp/0.8.5/") { UseShellExecute = true });
+                return Task.FromResult<object>(new { ok = true });
+            } },
+            { "GET /desktop/route", async _ => (object)(new { result = await ProbeRoute() }) }
+        };
+    }
+
+    void UpdateWatcher(string root) {
+        if (String.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return;
+        string normalized;
+        try { normalized = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+        catch { return; }
+        lock (watchLock) {
+            if (String.Equals(watchedRoot, normalized, StringComparison.OrdinalIgnoreCase) && fsWatcher != null) return;
+            StopWatcherLocked();
+            try {
+                var w = new FileSystemWatcher(normalized) {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
+                    InternalBufferSize = 32768
+                };
+                FileSystemEventHandler onFs = (s, e) => OnWatchedChange(normalized, e.FullPath);
+                RenamedEventHandler onRen = (s, e) => OnWatchedChange(normalized, e.FullPath);
+                w.Changed += onFs; w.Created += onFs; w.Deleted += onFs; w.Renamed += onRen;
+                w.EnableRaisingEvents = true;
+                fsWatcher = w;
+                watchedRoot = normalized;
+            } catch { watchedRoot = ""; }
+        }
+    }
+
+    void OnWatchedChange(string root, string fullPath) {
+        if (!String.IsNullOrEmpty(fullPath)) {
+            string p = fullPath.Replace('/', '\\');
+            foreach (var seg in WatchIgnoreSegments) {
+                if (p.IndexOf(seg, StringComparison.OrdinalIgnoreCase) >= 0) return;
+            }
+        }
+        ProjectInspector.InvalidateCache(root);
+        lock (watchLock) {
+            if (fsDebounce == null) {
+                fsDebounce = new System.Threading.Timer(_ => PushFsChanged(), null, 250, Timeout.Infinite);
+            } else {
+                try { fsDebounce.Change(250, Timeout.Infinite); } catch { }
+            }
+        }
+    }
+
+    void PushFsChanged() {
+        string rootSnap;
+        lock (watchLock) { rootSnap = watchedRoot; }
+        if (String.IsNullOrEmpty(rootSnap) || IsDisposed || !IsHandleCreated) return;
+        try {
+            string payload = json.Serialize(new { type = "fs-changed", root = rootSnap });
+            BeginInvoke((Action)(() => {
+                try { if (!IsDisposed && view.CoreWebView2 != null) view.CoreWebView2.PostWebMessageAsJson(payload); }
+                catch { }
+            }));
+        } catch { }
+    }
+
+    void StopWatcher() { lock (watchLock) { StopWatcherLocked(); } }
+
+    void StopWatcherLocked() {
+        if (fsDebounce != null) { try { fsDebounce.Dispose(); } catch { } fsDebounce = null; }
+        if (fsWatcher != null) { try { fsWatcher.EnableRaisingEvents = false; fsWatcher.Dispose(); } catch { } fsWatcher = null; }
+        watchedRoot = "";
     }
 
     [DllImport("user32.dll")] static extern uint GetDpiForSystem();
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     static double GetSystemDpiScale() {
-        try {
-            uint dpi = GetDpiForSystem();
-            if (dpi >= 96 && dpi <= 480) return dpi / 96.0;
-        } catch { }
+        try { uint dpi = GetDpiForSystem(); if (dpi >= 96 && dpi <= 480) return dpi / 96.0; } catch { }
         return 1.0;
     }
 
@@ -89,33 +224,17 @@ sealed partial class DesktopWorkbench : Form
             if (!File.Exists(windowStateFile)) return;
             var saved = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(windowStateFile));
             if (saved == null) return;
-            object rawDark;
+            object rawDark, rawX, rawY, rawW, rawH, rawMax;
             if (saved.TryGetValue("dark", out rawDark)) currentDark = Convert.ToBoolean(rawDark);
-            object rawX, rawY, rawW, rawH;
             if (saved.TryGetValue("x", out rawX) && saved.TryGetValue("y", out rawY) &&
                 saved.TryGetValue("width", out rawW) && saved.TryGetValue("height", out rawH)) {
-                int x = Convert.ToInt32(rawX);
-                int y = Convert.ToInt32(rawY);
-                int w = Math.Max(minW, Convert.ToInt32(rawW));
-                int h = Math.Max(minH, Convert.ToInt32(rawH));
-                var rect = new Rectangle(x, y, w, h);
-                bool visibleOnAnyScreen = false;
+                var rect = new Rectangle(Convert.ToInt32(rawX), Convert.ToInt32(rawY), Math.Max(minW, Convert.ToInt32(rawW)), Math.Max(minH, Convert.ToInt32(rawH)));
                 foreach (var screen in Screen.AllScreens) {
                     var inter = Rectangle.Intersect(screen.WorkingArea, rect);
-                    if (inter.Width >= 200 && inter.Height >= 150) {
-                        visibleOnAnyScreen = true;
-                        break;
-                    }
-                }
-                if (visibleOnAnyScreen) {
-                    StartPosition = FormStartPosition.Manual;
-                    Bounds = rect;
+                    if (inter.Width >= 200 && inter.Height >= 150) { StartPosition = FormStartPosition.Manual; Bounds = rect; break; }
                 }
             }
-            object rawMax;
-            if (saved.TryGetValue("maximized", out rawMax) && Convert.ToBoolean(rawMax)) {
-                WindowState = FormWindowState.Maximized;
-            }
+            if (saved.TryGetValue("maximized", out rawMax) && Convert.ToBoolean(rawMax)) WindowState = FormWindowState.Maximized;
         } catch { }
     }
 
@@ -125,12 +244,8 @@ sealed partial class DesktopWorkbench : Form
             var dir = Path.GetDirectoryName(windowStateFile);
             if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.WriteAllText(windowStateFile, json.Serialize(new {
-                x = bounds.X,
-                y = bounds.Y,
-                width = bounds.Width,
-                height = bounds.Height,
-                maximized = WindowState == FormWindowState.Maximized,
-                dark = currentDark
+                x = bounds.X, y = bounds.Y, width = bounds.Width, height = bounds.Height,
+                maximized = WindowState == FormWindowState.Maximized, dark = currentDark
             }));
         } catch { }
     }
@@ -138,16 +253,13 @@ sealed partial class DesktopWorkbench : Form
     void ApplyWindowChrome(bool dark) {
         currentDark = dark;
         try {
-            int round = 2; // DWMWCP_ROUND (Windows 11 native rounded corners)
-            DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
-            int useDark = dark ? 1 : 0;
-            DwmSetWindowAttribute(Handle, 20, ref useDark, sizeof(int));
-            // COLORREF is 0x00BBGGRR: Light #F7F7F7, Dark #0C0C0E
+            int round = 2, useDark = dark ? 1 : 0;
             int caption = dark ? 0x000E0C0C : 0x00F7F7F7;
-            DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int));
-            // Hide redundant caption text in the title bar while preserving "Local Bridge" in Taskbar / Alt+Tab
-            DwmSetWindowAttribute(Handle, 36, ref caption, sizeof(int));
             int border = dark ? 0x0026262A : 0x00EBEBEB;
+            DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
+            DwmSetWindowAttribute(Handle, 20, ref useDark, sizeof(int));
+            DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int));
+            DwmSetWindowAttribute(Handle, 36, ref caption, sizeof(int));
             DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));
             Color bg = dark ? Color.FromArgb(12, 12, 14) : Color.FromArgb(247, 247, 247);
             BackColor = bg;
@@ -155,18 +267,12 @@ sealed partial class DesktopWorkbench : Form
         } catch { }
     }
 
-    // Silently wake Tailscale client/service on startup if installed & not running (never modifies Tailscale config)
     void EnsureTailscaleRunning() {
         Task.Run(() => {
             try {
                 string ipn = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale-ipn.exe");
-                if (!File.Exists(ipn)) return;
-                if (Process.GetProcessesByName("tailscale-ipn").Length > 0) return;
-                Process.Start(new ProcessStartInfo {
-                    FileName = ipn,
-                    UseShellExecute = true,
-                    WindowStyle = ProcessWindowStyle.Minimized
-                });
+                if (!File.Exists(ipn) || Process.GetProcessesByName("tailscale-ipn").Length > 0) return;
+                Process.Start(new ProcessStartInfo { FileName = ipn, UseShellExecute = true, WindowStyle = ProcessWindowStyle.Minimized });
             } catch { }
         });
     }
@@ -174,8 +280,7 @@ sealed partial class DesktopWorkbench : Form
     async void OpenWorkbench(object sender, EventArgs args) {
         EnsureTailscaleRunning();
         try {
-            string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Omni Local Bridge", "Workbench");
+            string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Omni Local Bridge", "Workbench");
             await view.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, profile));
             var web = view.CoreWebView2;
             web.Settings.AreHostObjectsAllowed = false;
@@ -212,26 +317,21 @@ sealed partial class DesktopWorkbench : Form
                 catch (Exception error) { File.WriteAllText(StartLog, error.ToString()); }
             }
         } catch (Exception error) {
-            MessageBox.Show(this, "本地界面无法启动。请检查 Microsoft Edge WebView2 Runtime。" +
-                Environment.NewLine + error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, "本地界面无法启动。请检查 Microsoft Edge WebView2 Runtime。" + Environment.NewLine + error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
             Close();
         }
     }
 
-
-
     CoreWebView2WebResourceResponse RawResponse(int status, byte[] bytes, string contentType) {
-        string headers = "Content-Type: " + contentType + "\r\nCache-Control: no-store\r\n";
         return view.CoreWebView2.Environment.CreateWebResourceResponse(
-            new MemoryStream(bytes), status, ((HttpStatusCode)status).ToString(), headers);
+            new MemoryStream(bytes), status, ((HttpStatusCode)status).ToString(),
+            "Content-Type: " + contentType + "\r\nCache-Control: no-store\r\n");
     }
 
     static string DecodeBase64Url(string input) {
         string s = (input ?? "").Replace('-', '+').Replace('_', '/');
-        switch (s.Length % 4) {
-            case 2: s += "=="; break;
-            case 3: s += "="; break;
-        }
+        if (s.Length % 4 == 2) s += "==";
+        else if (s.Length % 4 == 3) s += "=";
         return Encoding.UTF8.GetString(Convert.FromBase64String(s));
     }
 
@@ -268,136 +368,37 @@ sealed partial class DesktopWorkbench : Form
                 string verb = args.Request.Method;
                 string route = verb + " " + uri.AbsolutePath;
                 if (uri.GetLeftPart(UriPartial.Authority) + "/" != Address) {
-                    // Allow localhost/127.0.0.1 subresources inside the built-in Preview iframe
                     if (uri.IsLoopback && (uri.Scheme == "http" || uri.Scheme == "https")) return;
                     args.Response = Response(403, "{}");
-                } else if (route == "GET /") {
+                    return;
+                }
+                if (route == "GET /") {
                     args.Response = Response(200, page, "text/html");
-                } else if (verb == "GET" && uri.AbsolutePath.StartsWith("/desktop/preview/", StringComparison.Ordinal)) {
+                    return;
+                }
+                if (verb == "GET" && uri.AbsolutePath.StartsWith("/desktop/preview/", StringComparison.Ordinal)) {
                     string rest = uri.AbsolutePath.Substring("/desktop/preview/".Length);
                     int slash = rest.IndexOf('/');
-                    if (slash <= 0) {
-                        args.Response = Response(400, "{}");
-                    } else {
-                        string rootPath = DecodeBase64Url(rest.Substring(0, slash));
-                        string relPath = Uri.UnescapeDataString(rest.Substring(slash + 1));
-                        string full = ProjectInspector.ResolveContainedPath(rootPath, relPath);
-                        if (Directory.Exists(full)) full = Path.Combine(full, "index.html");
-                        if (!File.Exists(full)) {
-                            args.Response = Response(404, "{}");
-                        } else {
-                            byte[] raw = await Task.Run(() => File.ReadAllBytes(full));
-                            args.Response = RawResponse(200, raw, ProjectInspector.GetPreviewMime(full));
-                        }
-                    }
-                } else if (route == "GET /desktop/environment") {
-                    args.Response = Response(200, json.Serialize(new {
-                        firstSetup = IsFree, configured = File.Exists(Path.Combine(state, "settings.json")) || (IsFree && File.Exists(SettingsBackup)),
-                        controlReady = File.Exists(Path.Combine(state, "native-client.key")),
-                        startupProblem = LastStartProblem(), settingsDamaged = SettingsDamaged(), product = product
-                    }));
-                } else if (route == "GET /desktop/projects") {
-                    args.Response = Response(200, json.Serialize(ProjectInspector.LoadProjectsRegistry(json)));
-                } else if (route == "POST /desktop/projects") {
-                    var body = ReadJsonPayload(args.Request.Content);
-                    var list = new List<string>();
-                    object rawArr;
-                    if (body.TryGetValue("projects", out rawArr) && rawArr is System.Collections.IEnumerable) {
-                        foreach (var item in (System.Collections.IEnumerable)rawArr) {
-                            if (item != null) list.Add(Convert.ToString(item));
-                        }
-                    }
-                    args.Response = Response(200, json.Serialize(ProjectInspector.SaveProjectsRegistry(json, list)));
-                } else if (route == "POST /desktop/fs/list") {
-                    var body = ReadJsonPayload(args.Request.Content);
-                    string root = GetStr(body, "root");
-                    string rel = GetStr(body, "relPath");
-                    bool showHidden = GetBool(body, "showHidden");
-                    var res = await Task.Run(() => ProjectInspector.ListDirectory(root, rel, showHidden));
-                    args.Response = Response(200, json.Serialize(res));
-                } else if (route == "POST /desktop/fs/read") {
-                    var body = ReadJsonPayload(args.Request.Content);
-                    string root = GetStr(body, "root");
-                    string rel = GetStr(body, "relPath");
-                    var res = await Task.Run(() => ProjectInspector.ReadFile(root, rel));
-                    args.Response = Response(200, json.Serialize(res));
-                } else if (route == "POST /desktop/fs/open") {
-                    var body = ReadJsonPayload(args.Request.Content);
-                    string targetPath = GetStr(body, "path");
-                    string mode = GetStr(body, "mode");
-                    var res = await Task.Run(() => ProjectInspector.OpenPath(targetPath, mode));
-                    args.Response = Response(200, json.Serialize(res));
-                } else if (route == "POST /desktop/git/summary") {
-                    var body = ReadJsonPayload(args.Request.Content);
-                    string root = GetStr(body, "root");
-                    var res = await Task.Run(() => ProjectInspector.GetGitSummary(root));
-                    args.Response = Response(200, json.Serialize(res));
-                } else if (route == "POST /desktop/git/diff") {
-                    var body = ReadJsonPayload(args.Request.Content);
-                    string root = GetStr(body, "root");
-                    string filePath = GetStr(body, "filePath");
-                    bool untracked = GetBool(body, "untracked");
-                    var res = await Task.Run(() => ProjectInspector.GetGitDiff(root, filePath, untracked));
-                    args.Response = Response(200, json.Serialize(res));
-                } else if (route == "POST /desktop/git/commit-files") {
-                    var body = ReadJsonPayload(args.Request.Content);
-                    string root = GetStr(body, "root");
-                    string commitHash = GetStr(body, "commitHash");
-                    var res = await Task.Run(() => ProjectInspector.GetCommitFiles(root, commitHash));
-                    args.Response = Response(200, json.Serialize(res));
-                } else if (route == "POST /desktop/git/commit-diff") {
-                    var body = ReadJsonPayload(args.Request.Content);
-                    string root = GetStr(body, "root");
-                    string commitHash = GetStr(body, "commitHash");
-                    string filePath = GetStr(body, "filePath");
-                    var res = await Task.Run(() => ProjectInspector.GetCommitFileDiff(root, commitHash, filePath));
-                    args.Response = Response(200, json.Serialize(res));
-                } else if (route == "POST /desktop/git/revert") {
-                    var body = ReadJsonPayload(args.Request.Content);
-                    string root = GetStr(body, "root");
-                    string filePath = GetStr(body, "filePath");
-                    bool untracked = GetBool(body, "untracked");
-                    var res = await Task.Run(() => ProjectInspector.RevertGitFile(root, filePath, untracked));
-                    args.Response = Response(200, json.Serialize(res));
-                } else if (route == "POST /desktop/open-url") {
-                    var body = ReadJsonPayload(args.Request.Content);
-                    string targetUrl = GetStr(body, "url");
-                    Uri parsed;
-                    if (Uri.TryCreate(targetUrl, UriKind.Absolute, out parsed) &&
-                        (parsed.Scheme == "http" || parsed.Scheme == "https")) {
-                        Process.Start(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true });
-                        args.Response = Response(200, json.Serialize(new { ok = true }));
-                    } else {
-                        args.Response = Response(400, json.Serialize(new { ok = false, error = "无效的网址。" }));
-                    }
-                } else if (IsFree && route == "POST /desktop/cancel-install") {
+                    if (slash <= 0) { args.Response = Response(400, "{}"); return; }
+                    string full = ProjectInspector.ResolveContainedPath(DecodeBase64Url(rest.Substring(0, slash)), Uri.UnescapeDataString(rest.Substring(slash + 1)));
+                    if (Directory.Exists(full)) full = Path.Combine(full, "index.html");
+                    if (!File.Exists(full)) { args.Response = Response(404, "{}"); return; }
+                    byte[] raw = await Task.Run(() => File.ReadAllBytes(full));
+                    args.Response = RawResponse(200, raw, ProjectInspector.GetPreviewMime(full));
+                    return;
+                }
+                Func<Dictionary<string, object>, Task<object>> handler;
+                if (desktopRoutes.TryGetValue(route, out handler)) {
+                    var body = verb == "POST" ? ReadJsonPayload(args.Request.Content) : null;
+                    args.Response = Response(200, json.Serialize(await handler(body)));
+                    return;
+                }
+                if (IsFree && route == "POST /desktop/cancel-install") {
                     args.Response = Response(200, json.Serialize(await CancelInstall()));
                 } else if (IsFree && route == "POST /desktop/recover-settings") {
                     args.Response = Response(200, json.Serialize(await RecoverSettings()));
                 } else if (IsFree && route == "POST /desktop/install") {
                     args.Response = Response(200, json.Serialize(await RunSetup(args.Request.Content)));
-                } else if (route == "POST /api/select-folder") {
-                    Activate();
-                    BringToFront();
-                    string picked = NativeFolderPicker.Show(this, "选择文件夹");
-                    args.Response = Response(200, json.Serialize(new { ok = true, path = picked }));
-                } else if (route == "POST /desktop/choose") {
-                    Activate();
-                    BringToFront();
-                    if (IsFree) {
-                        args.Response = Response(200, json.Serialize(new { ok = true, path = NativeFolderPicker.Show(this, "选择项目工作区文件夹") }));
-                        return;
-                    }
-                    ChooseInstance();
-                    args.Response = Response(200, json.Serialize(new { ok = true }));
-                } else if (route == "POST /desktop/start") { EnsureTailscaleRunning();
-                    StartExistingInstance();
-                    args.Response = Response(200, json.Serialize(new { ok = true }));
-                } else if (route == "POST /desktop/windows-mcp-download") {
-                    Process.Start(new ProcessStartInfo("https://pypi.org/project/windows-mcp/0.8.5/") { UseShellExecute = true });
-                    args.Response = Response(200, json.Serialize(new { ok = true }));
-                } else if (route == "GET /desktop/route") {
-                    args.Response = Response(200, json.Serialize(new { result = await ProbeRoute() }));
                 } else if (Allowed.Contains(route)) {
                     using (var response = await Forward(uri.PathAndQuery, verb, args.Request.Content)) {
                         args.Response = Response((int)response.StatusCode, await response.Content.ReadAsStringAsync());
@@ -438,7 +439,6 @@ sealed partial class DesktopWorkbench : Form
         if (input == null) return new byte[0];
         var buffer = new byte[4096];
         using (var body = new MemoryStream()) {
-            // The WebView2 request stream only accepts a zero destination offset.
             int read;
             while ((read = input.Read(buffer, 0, buffer.Length)) > 0) {
                 if (body.Length + read > limit) throw new IOException("请求过大。");
@@ -473,9 +473,7 @@ sealed partial class DesktopWorkbench : Form
         if (new Uri(url).IsLoopback) return "仅本机运行，尚未启用公网入口。";
         if (url == probedUrl && DateTime.UtcNow < nextProbe) return probeReport;
         string result = await Task.Run(() => RouteCheck.Check(url, product, Convert.ToInt32(status["bridgePort"])));
-        probedUrl = url;
-        probeReport = result;
-        nextProbe = DateTime.UtcNow.AddSeconds(30);
+        probedUrl = url; probeReport = result; nextProbe = DateTime.UtcNow.AddSeconds(30);
         return result;
     }
 }
@@ -519,10 +517,7 @@ static class BridgeProgram
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
     static void EnablePerMonitorDpi() {
-        try {
-            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
-            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
-        } catch { }
+        try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; } catch { }
         try { SetProcessDPIAware(); } catch { }
     }
 
@@ -532,18 +527,14 @@ static class BridgeProgram
         ServicePointManager.SecurityProtocol = SecurityProtocolType.SystemDefault;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        try {
-            VerifyPackage();
-        } catch (Exception error) {
+        try { VerifyPackage(); }
+        catch (Exception error) {
             MessageBox.Show(error.Message, "本地桥安装包无法打开", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         RunWorkbench();
     }
 
-
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static void RunWorkbench() {
-        Application.Run(new DesktopWorkbench());
-    }
+    static void RunWorkbench() { Application.Run(new DesktopWorkbench()); }
 }

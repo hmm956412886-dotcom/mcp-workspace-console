@@ -178,8 +178,34 @@ export const openLocalPath = (path: string, mode: 'default' | 'reveal' | 'vscode
 export const openExternalUrl = (url: string) =>
   postJson<{ ok: boolean; error?: string }>('/desktop/open-url', { url }, false);
 
-export const getGitSummary = (root: string) =>
-  postJson<GitSummaryResult>('/desktop/git/summary', { root }, false);
+export const getGitSummary = (root: string, force = false) =>
+  postJson<GitSummaryResult>('/desktop/git/summary', { root, force }, false);
+
+export function subscribeDesktopFsChanged(handler: (root: string) => void): () => void {
+  const wv = (
+    window as unknown as {
+      chrome?: {
+        webview?: {
+          addEventListener: (type: string, fn: (e: { data: unknown }) => void) => void;
+          removeEventListener: (type: string, fn: (e: { data: unknown }) => void) => void;
+        };
+      };
+    }
+  ).chrome?.webview;
+  if (!wv) return () => {};
+  const listener = (e: { data: unknown }) => {
+    try {
+      const msg = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+      if (msg && msg.type === 'fs-changed' && typeof msg.root === 'string') {
+        handler(msg.root);
+      }
+    } catch {
+      // ignore malformed messages
+    }
+  };
+  wv.addEventListener('message', listener);
+  return () => wv.removeEventListener('message', listener);
+}
 
 export const getGitDiff = (root: string, filePath: string, untracked = false) =>
   postJson<GitDiffResult>('/desktop/git/diff', { root, filePath, untracked }, false);

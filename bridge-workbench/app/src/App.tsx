@@ -49,7 +49,9 @@ import {
   revertGitFile,
   saveProjectsRegistry,
   type SnapshotItem,
+  subscribeDesktopFsChanged,
 } from '@/api/bridge';
+import { ActivityPane } from '@/components/workbench/ActivityPane';
 import { ThemeToggle } from '@/components/application/theme/theme-toggle';
 import { Chip } from '@/components/base/badges/chip';
 import { Button } from '@/components/base/buttons/button';
@@ -337,7 +339,7 @@ export default function App() {
     const hasCache = Boolean(gitCacheRef.current[key]);
     if (force && !hasCache) setLoadingGit(true);
     try {
-      const res = await getGitSummary(root);
+      const res = await getGitSummary(root, force);
       gitCacheRef.current[key] = res;
       if (reqId !== gitReqSeqRef.current) return;
       const sig = JSON.stringify(res);
@@ -470,10 +472,10 @@ export default function App() {
 
     const fastTimer = window.setInterval(() => {
       if (!document.hidden) {
-        void loadAudit();
         void loadStatus();
+        void loadAudit();
       }
-    }, 5000);
+    }, 8000);
     const routeTimer = window.setInterval(() => {
       if (!document.hidden) void loadRoute();
     }, 30000);
@@ -528,10 +530,20 @@ export default function App() {
     setCommitFiles([]);
     setReviewSource(cached && cached.files.length === 0 && (cached.recentCommits?.length || 0) > 0 ? 'commits' : 'working');
     void loadProjectGit(activeProject, !cached);
+    // Real-time FileSystemWatcher push from C# host (instant refresh with 0 idle git.exe polling)
+    const unsubscribeFs = subscribeDesktopFsChanged((changedRoot) => {
+      if (normPath(changedRoot) === normPath(activeProject) && !document.hidden && appView === 'project') {
+        void loadProjectGit(activeProject, false);
+      }
+    });
+    // 30s low-frequency safety fallback (hits 0.01ms C# fingerprint cache when clean)
     const gitTimer = window.setInterval(() => {
       if (!document.hidden && appView === 'project') void loadProjectGit(activeProject, false);
-    }, 8000);
-    return () => window.clearInterval(gitTimer);
+    }, 30000);
+    return () => {
+      unsubscribeFs();
+      window.clearInterval(gitTimer);
+    };
   }, [activeProject, appView, loadProjectGit]);
 
   // Auto-select working file OR automatically switch to latest commit diff when working tree is clean
@@ -1637,141 +1649,28 @@ export default function App() {
 
                 {/* STAGE 4: UNIFIED ACTIVITY + TERMINAL + SNAPSHOTS */}
                 {stageTab === 'activity' && (
-                  <div key="activity" className="animate-page-enter flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default p-4 shadow-card">
-                    <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
-                      <PillTabList>
-                        <PillTab variant="gray" isSelected={activityFilter === 'all'} onSelect={() => setActivityFilter('all')}>
-                          全部记录 ({auditEntries.length})
-                        </PillTab>
-                        <PillTab variant="gray" isSelected={activityFilter === 'ok'} onSelect={() => setActivityFilter('ok')}>
-                          成功
-                        </PillTab>
-                        <PillTab variant="gray" isSelected={activityFilter === 'err'} onSelect={() => setActivityFilter('err')}>
-                          异常与拦截
-                        </PillTab>
-                        <PillTab
-                          variant="gray"
-                          isSelected={activityFilter === 'snapshots'}
-                          onSelect={() => {
-                            setActivityFilter('snapshots');
-                            void loadSnapshots();
-                          }}
-                        >
-                          <span className="flex items-center gap-1">
-                            <RiHistoryLine className="size-3.5" />
-                            快照回滚 ({snapshots.length})
-                          </span>
-                        </PillTab>
-                      </PillTabList>
-
-                      <div className="flex items-center gap-2">
-                        {activityFilter !== 'snapshots' && (
-                          <SearchField
-                            aria-label="搜索动态"
-                            placeholder="筛选操作或命令…"
-                            size="small"
-                            shape="pill"
-                            value={auditQuery}
-                            onChange={setAuditQuery}
-                            className="w-48"
-                          />
-                        )}
-                        <Button
-                          variant="secondary"
-                          size="small"
-                          leadingIcon={RiTerminalBoxLine}
-                          disabled={!activeProject}
-                          onClick={() => void handleOpenPath(activeProject, 'terminal')}
-                        >
-                          打开终端
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-                      {activityFilter === 'snapshots' ? (
-                        snapshots.length === 0 ? (
-                          <div className="flex h-48 flex-col items-center justify-center gap-2 text-center text-[13px] text-text-secondary">
-                            <RiHistoryLine className="size-6 opacity-40" />
-                            <span>当前暂无文件快照记录（AI 每次改写文件前会自动备份）</span>
-                          </div>
-                        ) : (
-                          <div className="flex flex-col gap-2">
-                            {snapshots.map((snap) => (
-                              <div key={snap.id} className="cv-card flex items-center justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default/40 px-3.5 py-2.5">
-                                <div className="min-w-0">
-                                  <div className="truncate font-mono text-[12.5px] font-medium text-text-primary" title={snap.targetPath || snap.id}>
-                                    {snap.targetPath || snap.id}
-                                  </div>
-                                  <div className="mt-0.5 text-[11px] tabular-nums text-text-secondary">
-                                    {new Date(snap.at).toLocaleString()} · {humanToolLabel(snap.tool)} · {formatBytes(snap.bytes)}
-                                  </div>
-                                </div>
-                                <Button
-                                  variant="secondary"
-                                  size="xs"
-                                  leadingIcon={RiArrowGoBackLine}
-                                  disabled={rollingBackId === snap.id}
-                                  onClick={() => void handleRollbackSnapshot(snap)}
-                                >
-                                  {rollingBackId === snap.id ? '还原中…' : '一键回滚'}
-                                </Button>
-                              </div>
-                            ))}
-                          </div>
-                        )
-                      ) : filteredAudit.length === 0 ? (
-                        <div className="flex h-48 flex-col items-center justify-center gap-2 text-center text-[13px] text-text-secondary">
-                          <RiPulseLine className="size-6 opacity-40" />
-                          <span>{auditEntries.length === 0 ? '暂无 AI 执行记录' : '没有匹配的记录'}</span>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-2">
-                          {filteredAudit.map((entry, idx) => (
-                            <div
-                              key={`${entry.at}-${entry.tool}-${idx}`}
-                              className="cv-card flex items-start justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default/40 px-3.5 py-2.5"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-[13px] font-semibold text-text-primary" title={entry.tool}>
-                                    {humanToolLabel(entry.tool)}
-                                  </span>
-                                  <span className="font-mono text-[11px] text-text-secondary">{entry.tool}</span>
-                                  <Chip color={entry.ok ? 'lime' : 'rose'} variant="subtle">{entry.outcome}</Chip>
-                                </div>
-                                {(entry.reason || entry.summary) && (
-                                  <div className="mt-1 break-all font-mono text-[11.5px] text-text-secondary">
-                                    {entry.reason || entry.summary}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="flex shrink-0 flex-col items-end gap-1">
-                                <span className="font-mono text-[11px] tabular-nums text-text-secondary">
-                                  {new Date(entry.at).toLocaleTimeString()} · {entry.durationMs}ms
-                                </span>
-                                {!entry.ok && (
-                                  <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    leadingIcon={RiSparkling2Line}
-                                    onClick={() =>
-                                      void handleCopyText(
-                                        `本地操作 \`${entry.tool}\` 报错：\n\`\`\`\n${entry.reason || entry.summary || entry.outcome}\n\`\`\`\n请帮我排查并修复。`,
-                                        '报错上下文'
-                                      )
-                                    }
-                                  >
-                                    复制报错给 AI
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                  <ActivityPane
+                    activeProject={activeProject}
+                    activityFilter={activityFilter}
+                    onFilterChange={setActivityFilter}
+                    auditEntries={auditEntries}
+                    filteredAudit={filteredAudit}
+                    auditQuery={auditQuery}
+                    onAuditQueryChange={setAuditQuery}
+                    snapshots={snapshots}
+                    rollingBackId={rollingBackId}
+                    onLoadSnapshots={() => void loadSnapshots()}
+                    onRollbackSnapshot={(snap) => void handleRollbackSnapshot(snap)}
+                    onOpenTerminal={() => void handleOpenPath(activeProject, 'terminal')}
+                    onCopyError={(entry) =>
+                      void handleCopyText(
+                        `本地操作 \`${entry.tool}\` 报错：\n\`\`\`\n${entry.reason || entry.summary || entry.outcome}\n\`\`\`\n请帮我排查并修复。`,
+                        '报错上下文'
+                      )
+                    }
+                    humanToolLabel={humanToolLabel}
+                    formatBytes={formatBytes}
+                  />
                 )}
               </div>
             )}
