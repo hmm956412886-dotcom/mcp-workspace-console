@@ -381,7 +381,8 @@ export default function App() {
         setLoadingDiff(false);
         return;
       }
-      setLoadingDiff(true);
+      // Stale-while-revalidate: avoid flashing blank spinner on fast local git diff reads
+      const spinnerTimer = window.setTimeout(() => setLoadingDiff(true), 160);
       try {
         const res = commitHash
           ? await getGitCommitFileDiff(root, commitHash, file.path)
@@ -393,6 +394,7 @@ export default function App() {
         setDiffText('');
         showMsg('读取文件差异失败：' + (err as Error).message, true);
       } finally {
+        window.clearTimeout(spinnerTimer);
         setLoadingDiff(false);
       }
     },
@@ -1428,9 +1430,13 @@ export default function App() {
                 showPreviewSplit ? 'shrink-0' : 'flex-1'
               )}
             >
-                {/* STAGE 1: REVIEW (Working Tree Diff + Recent Commits Diff) */}
-                {stageTab === 'review' && (
-                  <div key="review" className="animate-page-enter flex min-h-0 flex-1 gap-3 overflow-hidden">
+                {/* STAGE 1: REVIEW (Keep-Alive so switching between Files & Review is 0ms with zero Diff re-parse!) */}
+                <div
+                  className={cx(
+                    'min-h-0 flex-1 gap-3 overflow-hidden',
+                    stageTab === 'review' ? 'flex' : 'hidden'
+                  )}
+                >
                     {loadingGit && !gitSummary ? (
                       <div className="flex flex-1 flex-col gap-3 rounded-2xl border border-separator-border bg-background-primary-default p-5">
                         <div className="skeleton-bar h-6 w-48" />
@@ -1735,14 +1741,13 @@ export default function App() {
                         </section>
                       </div>
                     )}
-                  </div>
-                )}
+                </div>
 
                 {/* STAGE 2: FULL-SIZE FILE EXPLORER (Keep-Alive so expanded tree & open file never reset!) */}
                 <div
                   className={cx(
                     'min-h-0 flex-1 overflow-hidden',
-                    stageTab === 'files' ? 'animate-page-enter flex' : 'hidden'
+                    stageTab === 'files' ? 'flex' : 'hidden'
                   )}
                 >
                   <FileExplorerPane
