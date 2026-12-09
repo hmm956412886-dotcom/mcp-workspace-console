@@ -82,13 +82,15 @@ export const FileExplorerPane = memo(function FileExplorerPane({
   const [htmlMode, setHtmlMode] = useState<HtmlViewMode>('preview');
   const [viewport, setViewport] = useState<ViewportMode>('desktop');
   const [previewKey, setPreviewKey] = useState(0);
+  const [iframeReady, setIframeReady] = useState(true);
 
-  // Remember last opened file per project for instant 0ms resume on project switch
   const lastFileByProjectRef = useRef<Record<string, string | null>>({});
   const selectedFileRef = useRef<string | null>(null);
   selectedFileRef.current = selectedFile;
+  const fileContentRef = useRef<FsReadResult | null>(null);
+  fileContentRef.current = fileContent;
+  const loadTimerRef = useRef<number | null>(null);
 
-  // Auto-yield file tree width when external split preview is open to avoid cramped 4-column layouts
   useEffect(() => {
     if (autoCollapseTree && selectedFile) {
       setTreeCollapsed(true);
@@ -98,7 +100,7 @@ export const FileExplorerPane = memo(function FileExplorerPane({
   }, [autoCollapseTree, selectedFile]);
 
   const loadDir = useCallback(
-    async (relPath = '', force = false) => {
+    async (relPath = '', force = false, silent = false) => {
       if (!projectRoot) return;
       const cacheKey = `${normCacheRoot(projectRoot)}::${relPath}`;
       if (!force) {
@@ -108,7 +110,8 @@ export const FileExplorerPane = memo(function FileExplorerPane({
           return;
         }
       }
-      if (relPath === '') setLoadingTree(true);
+      // Never flash skeleton during silent background refreshes
+      if (relPath === '' && !silent) setLoadingTree(true);
       try {
         const res = await listProjectFiles(projectRoot, relPath);
         if (res.ok) {
@@ -116,47 +119,72 @@ export const FileExplorerPane = memo(function FileExplorerPane({
           setTreeMap((prev) => ({ ...prev, [relPath]: res.entries }));
         }
       } catch (err) {
-        onNotify('读取目录失败：' + (err as Error).message, true);
+        if (!silent) onNotify('读取目录失败：' + (err as Error).message, true);
       } finally {
-        if (relPath === '') setLoadingTree(false);
+        if (relPath === '' && !silent) setLoadingTree(false);
       }
     },
     [onNotify, projectRoot]
   );
 
   const handleOpenFile = useCallback(
-    async (relPath: string, force = false) => {
+    async (relPath: string, force = false, silent = false) => {
       if (!projectRoot) return;
       const rootKey = normCacheRoot(projectRoot);
       const cacheKey = `${rootKey}::${relPath}`;
+      const isSwitchingFile = selectedFileRef.current !== relPath;
       lastFileByProjectRef.current[rootKey] = relPath;
-      setSelectedFile(relPath);
+      if (isSwitchingFile) setSelectedFile(relPath);
 
       const lower = relPath.toLowerCase();
-      if (!force && (lower.endsWith('.html') || lower.endsWith('.htm'))) {
+      if (!silent && isSwitchingFile && (lower.endsWith('.html') || lower.endsWith('.htm'))) {
         setHtmlMode('preview');
-        setPreviewKey((k) => k + 1);
+        setIframeReady(false);
       }
 
       if (!force) {
         const cached = fileContentCache.get(cacheKey);
         if (cached) {
+          if (loadTimerRef.current) {
+            window.clearTimeout(loadTimerRef.current);
+            loadTimerRef.current = null;
+          }
           setFileContent(cached);
           setLoadingFile(false);
           return;
         }
       }
 
-      setLoadingFile(true);
+      // Zero-flash stale-while-revalidate: keep prior content visible and only show spinner if fetch > 160ms on empty pane
+      if (loadTimerRef.current) {
+        window.clearTimeout(loadTimerRef.current);
+        loadTimerRef.current = null;
+      }
+      if (!silent && !fileContentRef.current) {
+        loadTimerRef.current = window.setTimeout(() => {
+          if (selectedFileRef.current === relPath) setLoadingFile(true);
+        }, 160);
+      }
+
       try {
         const res = await readProjectFile(projectRoot, relPath);
         fileContentCache.set(cacheKey, res);
         if (selectedFileRef.current === relPath) {
-          setFileContent(res);
+          setFileContent((prev) => {
+            // Avoid redundant image/text re-renders when content has not changed on silent fs-changed events
+            if (silent && prev && prev.kind === res.kind && prev.modifiedAt === res.modifiedAt && prev.size === res.size) {
+              return prev;
+            }
+            return res;
+          });
         }
       } catch (err) {
-        onNotify('读取文件失败：' + (err as Error).message, true);
+        if (!silent) onNotify('读取文件失败：' + (err as Error).message, true);
       } finally {
+        if (loadTimerRef.current) {
+          window.clearTimeout(loadTimerRef.current);
+          loadTimerRef.current = null;
+        }
         if (selectedFileRef.current === relPath) setLoadingFile(false);
       }
     },
@@ -178,7 +206,7 @@ export const FileExplorerPane = memo(function FileExplorerPane({
     const cachedRoot = dirListCache.get(`${rootKey}::`);
     setTreeMap(cachedRoot ? { '': cachedRoot } : {});
     setExpanded({});
-    if (!cachedRoot) void loadDir('');
+    if (!cachedRoot) void loadDir('', false, false);
 
     const prevFile = lastFileByProjectRef.current[rootKey] ?? null;
     if (prevFile) {
@@ -189,20 +217,17 @@ export const FileExplorerPane = memo(function FileExplorerPane({
     }
   }, [handleOpenFile, loadDir, projectRoot]);
 
-  // Real-time FileSystemWatcher hot-reload: invalidate LRU cache and refresh open file / HTML preview live!
+  // Silent FileSystemWatcher sync: refresh directory & text files without flashing images or remounting iframes
   useEffect(() => {
     if (!projectRoot) return;
     const rootKey = normCacheRoot(projectRoot);
     return subscribeDesktopFsChanged((changedRoot) => {
       if (normCacheRoot(changedRoot) !== rootKey || document.hidden) return;
       invalidateProjectCaches(projectRoot);
-      void loadDir('', true);
+      void loadDir('', true, true);
       const cur = selectedFileRef.current;
-      if (cur) {
-        void handleOpenFile(cur, true);
-        if (/\.(html?|htm|css|js)$/i.test(cur)) {
-          setPreviewKey((k) => k + 1);
-        }
+      if (cur && !/\.(html?|htm)$/i.test(cur)) {
+        void handleOpenFile(cur, true, true);
       }
     });
   }, [handleOpenFile, loadDir, projectRoot]);
@@ -210,7 +235,7 @@ export const FileExplorerPane = memo(function FileExplorerPane({
   const handleToggleDir = (relPath: string) => {
     const next = !expanded[relPath];
     setExpanded((prev) => ({ ...prev, [relPath]: next }));
-    if (next && !treeMap[relPath]) void loadDir(relPath);
+    if (next && !treeMap[relPath]) void loadDir(relPath, false, true);
   };
 
   const handleCloseFile = useCallback(() => {
@@ -247,7 +272,6 @@ export const FileExplorerPane = memo(function FileExplorerPane({
     return out;
   }, [deferredFilter, expanded, treeMap]);
 
-  // Keyboard flow: Up/Down walks through visible files, Escape closes active file
   useEffect(() => {
     if (!isActiveTab) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -293,6 +317,13 @@ export const FileExplorerPane = memo(function FileExplorerPane({
     return buildLocalPreviewUrl(projectRoot, selectedFile);
   }, [isHtmlFile, projectRoot, selectedFile]);
 
+  // Safety fallback so iframe never stays invisible if onLoad does not fire
+  useEffect(() => {
+    if (!inlinePreviewUrl) return;
+    const t = window.setTimeout(() => setIframeReady(true), 450);
+    return () => window.clearTimeout(t);
+  }, [inlinePreviewUrl, previewKey]);
+
   const rootKey = normCacheRoot(projectRoot);
 
   return (
@@ -325,7 +356,7 @@ export const FileExplorerPane = memo(function FileExplorerPane({
             title="刷新目录"
             onClick={() => {
               invalidateProjectCaches(projectRoot);
-              void loadDir('', true);
+              void loadDir('', true, true);
             }}
           />
         </div>
@@ -428,7 +459,7 @@ export const FileExplorerPane = memo(function FileExplorerPane({
         </div>
       </div>
 
-      {/* Right Detail Column: In-Place Reader, Virtualized Code & Live HTML Preview */}
+      {/* Right Detail Column: Zero-Flash In-Place Reader, Virtualized Code & Live HTML Preview */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {selectedFile ? (
           <>
@@ -519,7 +550,10 @@ export const FileExplorerPane = memo(function FileExplorerPane({
                           leadingIcon={RiRefreshLine}
                           aria-label="刷新页面"
                           title="刷新当前网页预览"
-                          onClick={() => setPreviewKey((k) => k + 1)}
+                          onClick={() => {
+                            setIframeReady(false);
+                            setPreviewKey((k) => k + 1);
+                          }}
                         />
                       </>
                     )}
@@ -589,7 +623,7 @@ export const FileExplorerPane = memo(function FileExplorerPane({
               >
                 <div
                   className={cx(
-                    'h-full overflow-hidden bg-white',
+                    'h-full overflow-hidden bg-background-primary-default',
                     viewport === 'desktop'
                       ? 'w-full'
                       : viewport === 'tablet'
@@ -598,17 +632,22 @@ export const FileExplorerPane = memo(function FileExplorerPane({
                   )}
                 >
                   <iframe
-                    key={`${previewKey}-${inlinePreviewUrl}`}
+                    key={previewKey}
                     title={selectedFile}
                     src={inlinePreviewUrl}
-                    className={cx('h-full w-full border-0 bg-white', isDragging && 'pointer-events-none')}
+                    onLoad={() => setIframeReady(true)}
+                    className={cx(
+                      'h-full w-full border-0 bg-transparent transition-opacity duration-150',
+                      iframeReady ? 'opacity-100' : 'opacity-0',
+                      isDragging && 'pointer-events-none'
+                    )}
                   />
                 </div>
               </div>
             ) : isHtmlFile && htmlMode === 'split' ? (
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-r border-separator-border p-3">
-                  {loadingFile ? (
+                  {loadingFile && !fileContent ? (
                     <div className="flex h-40 items-center justify-center gap-2 text-[12.5px] text-text-secondary">
                       <Spinner size="sm" />
                       <span>读取源码中…</span>
@@ -625,7 +664,7 @@ export const FileExplorerPane = memo(function FileExplorerPane({
                 >
                   <div
                     className={cx(
-                      'h-full overflow-hidden bg-white',
+                      'h-full overflow-hidden bg-background-primary-default',
                       viewport === 'desktop'
                         ? 'w-full'
                         : viewport === 'tablet'
@@ -634,17 +673,22 @@ export const FileExplorerPane = memo(function FileExplorerPane({
                     )}
                   >
                     <iframe
-                      key={`${previewKey}-${inlinePreviewUrl}`}
+                      key={previewKey}
                       title={selectedFile}
                       src={inlinePreviewUrl}
-                      className={cx('h-full w-full border-0 bg-white', isDragging && 'pointer-events-none')}
+                      onLoad={() => setIframeReady(true)}
+                      className={cx(
+                        'h-full w-full border-0 bg-transparent transition-opacity duration-150',
+                        iframeReady ? 'opacity-100' : 'opacity-0',
+                        isDragging && 'pointer-events-none'
+                      )}
                     />
                   </div>
                 </div>
               </div>
             ) : (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3.5">
-                {loadingFile ? (
+                {loadingFile && !fileContent ? (
                   <div className="flex h-48 items-center justify-center gap-2 text-[12.5px] text-text-secondary">
                     <Spinner size="sm" />
                     <span>读取文件中…</span>
@@ -654,6 +698,7 @@ export const FileExplorerPane = memo(function FileExplorerPane({
                     <img
                       src={fileContent.dataUrl}
                       alt={selectedFile}
+                      decoding="sync"
                       className="max-h-[70vh] max-w-full rounded-xl border border-separator-border object-contain shadow-sm"
                     />
                     <span className="font-mono text-[11.5px] text-text-secondary">{formatBytes(fileContent.size)}</span>

@@ -56,6 +56,7 @@ export const PreviewPane = memo(function PreviewPane({
   const [urlInput, setUrlInput] = useState(activeUrl || 'http://127.0.0.1:5173');
   const [viewport, setViewport] = useState<ViewportMode>('desktop');
   const [reloadKey, setReloadKey] = useState(0);
+  const [iframeReady, setIframeReady] = useState(true);
 
   // Sync address bar input whenever activeUrl changes (e.g. switching projects in Keep-Alive mode)
   useEffect(() => {
@@ -63,6 +64,13 @@ export const PreviewPane = memo(function PreviewPane({
   }, [activeUrl]);
 
   const effectiveSrc = localDoc ? localDoc.url : activeUrl;
+
+  useEffect(() => {
+    if (!effectiveSrc) return;
+    setIframeReady(false);
+    const t = window.setTimeout(() => setIframeReady(true), 450);
+    return () => window.clearTimeout(t);
+  }, [effectiveSrc, reloadKey]);
 
   const submitUrl = (raw?: string) => {
     const target = (raw ?? urlInput).trim();
@@ -188,7 +196,7 @@ export const PreviewPane = memo(function PreviewPane({
         {effectiveSrc ? (
           <div
             className={cx(
-              'h-full overflow-hidden bg-white',
+              'h-full overflow-hidden bg-background-primary-default',
               viewport === 'desktop'
                 ? 'w-full'
                 : viewport === 'tablet'
@@ -197,10 +205,15 @@ export const PreviewPane = memo(function PreviewPane({
             )}
           >
             <iframe
-              key={`${reloadKey}-${effectiveSrc}`}
+              key={reloadKey}
               title={localDoc?.title || '本地服务预览'}
               src={effectiveSrc}
-              className={cx('h-full w-full border-0 bg-white', isDragging && 'pointer-events-none')}
+              onLoad={() => setIframeReady(true)}
+              className={cx(
+                'h-full w-full border-0 bg-transparent transition-opacity duration-150',
+                iframeReady ? 'opacity-100' : 'opacity-0',
+                isDragging && 'pointer-events-none'
+              )}
             />
           </div>
         ) : (
