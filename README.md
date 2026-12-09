@@ -1,118 +1,133 @@
-# MCP Workspace Console
+<div align="center">
 
-一个独立运行的本地多项目 MCP 管理控制台，基于 [xyTom/coding-tools-mcp](https://github.com/xyTom/coding-tools-mcp) 与 [Meta Astryx](https://github.com/meta/astryx)（`@astryxdesign/core` + `@astryxdesign/theme-neutral` + `AppShell`）构建。
+# Local Bridge Workbench
 
-它的作用是将本机一个或多个项目目录通过 **独立本地端口 + 独立 Cloudflare Quick Tunnel + OAuth 2.1** 安全接入 Gemini 网页端自定义连接器，让你在网页端直接读写代码、检索文件、查看 Git 状态，以及按需执行本机终端命令。
+**专为网页端 Gemini & ChatGPT 打造的 Codex 风格本地智能体伴侣工作台**
+
+[![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-18181b?style=flat-square)](https://github.com/hmm956412886-dotcom/mcp-workspace-console/releases/latest)
+[![UI](https://img.shields.io/badge/UI-React%2019%20%2B%20Tailwind%20v4%20%2B%20BoardUI-27272a?style=flat-square)](#核心特性)
+[![MCP](https://img.shields.io/badge/MCP-Gemini%20%2B%20ChatGPT%20Unified-3f3f46?style=flat-square)](#架构一览)
+[![Tunnel](https://img.shields.io/badge/Tunnel-Tailscale%20Funnel%20Auto--Heal-10b981?style=flat-square)](#从零上手5-分钟跑通)
+
+把网页端 AI 的强大推理能力与本机真实工程环境无缝打通——在网页端对话，在桌面端实时审查红绿 Diff、切换多项目工作区、浏览文件与内置网页预览，告别纯日志黑盒。
+
+<br />
+
+<img src="bridge-workbench/docs/assets/workbench-preview.png" alt="Local Bridge Workbench 实拍界面" width="100%" />
+
+</div>
+
+---
+
+## 为什么做这个工作台？
+
+通过 MCP 把网页端 Gemini / ChatGPT 接到本机后，传统控制台只能看滚动日志：AI 到底改了哪几行代码、改坏了怎么一键撤回、多项目之间怎么防止串台、生成的网页怎么立刻预览，全都得切回资源管理器和终端手动翻找。
+
+**Local Bridge Workbench** 参考 Codex 桌面端三栏工程工作台范式，将 **MCP 连接管理** 下沉到设置页，把主界面 100% 留给真正的开发协作：
+
+- **左栏 · 多项目管理与单活工作区**：自由添加任意数量的本地项目，点击即可无打扰浏览代码与 Diff；当前 MCP 正在服务的项目带有呼吸绿点标识，切换到新项目只需点一下 **「设为工作区」**，热切换沙盒边界且**不中断固定公网链接**。
+- **中栏 · 变更审查 / 动态摘要 / 快照回滚**：AI 修改本地文件后自动浮现 Git 红绿 Unified Diff，支持行号对照、一键 **「复制发给 AI」**、二次确认单文件撤销，以及按操作类型筛选的 AI 动态流与快照回滚。
+- **右栏 · 可折叠检查器（文件 / 预览 / 终端流）**：内置项目文件树与代码/图片查看器、内置 `localhost` / 本地 HTML 实时预览窗格，以及命令执行流与报错一键回传。
 
 ---
 
 ## 核心特性
 
-- **独立项目、互不污染**：本工具放在独立目录运行（与被管理的业务项目目录完全分离），克隆或移动到任意目录均可直接使用。
-- **多项目独立隔离**：每个项目自动分配独立端口（`8765`、`8766`...）和独立的 `cloudflared` 公网隧道，支持多个项目同时在线接入 Gemini。
-- **细粒度工具权限控制**：支持一键预设（仅文件读写 / 文件 + Git / 全开含命令执行）以及 17 个工具的逐项开关；高危的 `exec_command` 默认关闭并带有风险标识。
-- **原生 Meta Astryx 界面**：采用 `AppShell` + `SideNav` + `TopNav` + `TabList`，支持浅色 / 深色主题切换、公网三项自检和实时日志分栏查看。
-- **安全边界**：管理台仅监听 `127.0.0.1:8760`（不暴露公网），带 `Host` / `Origin` 校验与随机本地 CSRF Token；公网 MCP 端点全程强制 OAuth 2.1 + PKCE 鉴权，拒绝无认证暴露。
+| 维度 | 能力说明 |
+| :--- | :--- |
+| **Codex 风格三栏工作台** | 左侧多项目导航 + 中央实时 Diff/动态/快照 + 右侧可折叠文件树/内置预览/终端流，快捷键支持 `Ctrl+B` 折叠右栏、`Ctrl+,` 打开设置、`Ctrl+K` 搜索动态。 |
+| **Gemini + ChatGPT 单后端二合一** | 仅运行 1 个本地 MCP 服务（默认 `:3135`）与 1 条公网 HTTPS 通道，服务端自动识别客户端类型（ChatGPT 自动开启本地图片预览，Gemini 自动过滤不兼容资源）。 |
+| **Tailscale 自动唤醒与 Funnel 自愈** | 打开桌面客户端即在后台静默唤醒 Tailscale；启动时幂等检查并自动恢复 `443` 与 `8443` 两条 Funnel 转发规则，重启电脑无需重新配置。 |
+| **Windows 11 原生高分屏质感** | C# WebView2 外壳开启 `PerMonitorV2` 真 HiDPI 渲染、无痕沉浸式标题栏（深浅双主题实时同步）、自动记忆窗口位置/尺寸/主题，内置离线 `Inter Variable` 与 `JetBrains Mono Variable` 字体。 |
+| **本地优先的安全隔离** | 文件浏览、Git Diff、路径打开等 `/desktop/*` 接口仅由 WebView2 本机拦截，**绝不暴露**到公网 MCP 端口；支持单活工作区严格边界与切换防误操作保护。 |
 
 ---
 
-## 一、首次安装与启动（Windows）
+## 架构一览
 
-### 1. 准备 Python 环境与 `coding-tools-mcp`
+```mermaid
+flowchart LR
+    WebAI["网页端 Gemini / ChatGPT"] -->|"固定 HTTPS (443 / 8443)"| Funnel["Tailscale Funnel"]
+    Funnel -->|"本地反向代理"| MCP["统一 MCP 服务 (127.0.0.1:3135)"]
+    MCP <-->|"单活工作区沙盒读写"| Workspace["当前激活项目目录"]
+    UI["BridgeClient.exe (WebView2 + BoardUI)"] -->|"本地控制 API (127.0.0.1:3136)"| MCP
+    UI -.->|"纯本机拦截 /desktop/* (不经公网)"| Inspector["本地 Git Diff / 文件树 / 预览"]
+```
 
-在当前项目根目录打开终端执行：
+---
+
+## 从零上手（5 分钟跑通）
+
+### 第 1 步：安装 Tailscale 并登录
+
+打开 Windows PowerShell，一键安装 Tailscale：
 
 ```powershell
-uv venv .venv --python 3.12
-uv pip install --python .venv\Scripts\python.exe coding-tools-mcp
+winget install -e --id Tailscale.Tailscale --accept-package-agreements --accept-source-agreements
 ```
 
-下载 Windows 版 `cloudflared.exe` 并放到项目根目录（与 `console_server.py` 同级）。
+> 若系统未安装 `winget`，可前往 [Tailscale 官网](https://tailscale.com/download/windows) 下载 Windows 安装包。安装后在托盘点击 **Log in** 完成登录。
 
-### 2. 构建前端界面
+### 第 2 步：在 Tailscale 后台开启 HTTPS 与 Funnel（仅需一次）
+
+1. 打开 [Tailscale 管理控制台 → DNS](https://login.tailscale.com/admin/dns)；
+2. 确认 **MagicDNS** 已开启；
+3. 下滑找到 **HTTPS Certificates**，点击 **Enable HTTPS**；
+4. 首次启用 Funnel 时按提示点击一次 **Enable Funnel** 授权即可。
+
+### 第 3 步：配置固定公网 HTTPS 转发
+
+本地 MCP 服务默认监听 `3135` 端口。执行以下命令映射永久固定的公网 HTTPS 地址（推荐使用 `8443` 避开本机其他 `443` 服务）：
 
 ```powershell
-cd console-ui
-pnpm install
-pnpm run build
+tailscale funnel --bg --https=8443 3135
+tailscale funnel status
 ```
 
-### 3. 启动本地控制台
-
-双击根目录的 `打开MCP控制台.bat`（或在终端运行 `.\.venv\Scripts\python.exe console_server.py`），浏览器会自动打开：
+看到如下输出即表示配置成功：
 
 ```text
-http://127.0.0.1:8760
+https://your-device.tailxxxx.ts.net:8443 (Funnel on)
+|-- / proxy http://127.0.0.1:3135
 ```
 
-> 关闭浏览器标签页不会停止已经在后台运行的 MCP 服务；如需完全停止某个项目，在控制台点击对应项目的 **停止** 即可。
+> **自动恢复说明**：`--bg` 会持久化保存转发规则；桌面桥每次启动时还会自动幂等检查并恢复 `443`（不带端口）与 `8443` 两条转发，两条固定地址均可直接作为 MCP 接入地址使用。
 
----
+### 第 4 步：下载桌面端或从源码构建
 
-## 二、在 Gemini 网页端接入与使用指南
+#### 方式 A：直接下载预编译运行包（推荐）
 
-### 第 1 步：在 Gemini 中开启 Tasks / 连接器相关设置
+前往 [GitHub Releases](https://github.com/hmm956412886-dotcom/mcp-workspace-console/releases/latest) 下载最新 `win-x64.zip` 压缩包，解压到任意纯英文路径（例如 `D:\Apps\LocalBridge`），双击 **`BridgeClient.exe`** 即可使用。
 
-1. 打开 Gemini 网页端，进入左下角 **设置（Settings）**。
-2. 找到 **Tasks / Task settings（任务设置）** 与 **自定义连接器（Connectors）** 相关入口，确保已开启任务模式与外部 MCP 连接器功能。
+#### 方式 B：从源码构建（需 Node.js 20+ 与 .NET Framework 4.x）
 
-### 第 2 步：在本地控制台添加项目并启动 MCP 服务
+```powershell
+# 1. 安装前端依赖
+cd bridge-workbench/app
+npm install
 
-1. 在本地控制台 `http://127.0.0.1:8760` 左侧栏点击 **添加目录**（选择已有本地项目）或 **新建项目**。
-2. 切换到 **工具权限** 页签，按需求勾选要开放给 Gemini 的工具：
-   - **仅文件读写**（推荐默认）：`read_file`、`list_dir`、`list_files`、`search_text`、`view_image`、`apply_patch`、`apply_changes`
-   - **文件 + Git**：额外开放 `git_status`、`git_diff`、`git_log`、`git_show`、`git_blame`
-   - **全开含命令执行**：额外开放 `exec_command`、`write_stdin`、`read_output`、`kill_command`、`check_exec_environment`（适合需要让 Gemini 在本机跑脚本、查本地端口或执行构建/测试时开启）
-3. 点击右上角 **启动 MCP 服务**，等待几秒生成公网地址（`https://<随机子域>.trycloudflare.com/mcp`）。
-4. 建议点击一次 **公网自检**，确认 `Protected Resource (200)`、`Authorization Server (200)` 和 `MCP 401 鉴权拦截 (401)` 三项全绿。
-
-### 第 3 步：在 Gemini 添加 MCP 连接器并完成 OAuth 授权
-
-1. 在控制台 **连接与状态** 页签复制 **MCP Server URL** 与 **OAuth 授权密码**。
-2. 打开 Gemini 的自定义连接器配置页（`https://gemini.google.com/customize/connectors`），新增连接器并粘贴 MCP Server URL。
-3. 点击连接后，浏览器会跳转到本机 MCP 的 OAuth 授权页面，输入控制台里的 **OAuth 授权密码** 并提交，跳回 Gemini 即完成绑定。
-4. 授权成功后 Token 默认有效期为 **7 天**，只要本机服务和隧道不重启，期间无需重复输密码。
-
-### 第 4 步：配置 Gemini 侧的工具权限（减少每次反复点确认）
-
-默认情况下，Gemini 每次调用 MCP 工具时都可能弹窗询问是否允许执行，频繁读写文件时会比较打断节奏：
-
-1. 在 Gemini 的 **MCP 连接器配置页面**（或 **Task settings** 中的工具权限项）找到你刚刚接入的 `Coding Tools MCP` 连接器。
-2. 在该连接器的工具权限列表里，可以按工具颗粒度设置授权策略：
-   - 对于 `read_file`、`list_dir`、`list_files`、`search_text`、`git_status` 等只读类工具，可以直接设为 **始终允许（Always allow）**，避免每次读文件都要手动点确认。
-   - 对于 `apply_patch`、`apply_changes`、`exec_command` 等写入/终端执行类工具，可按自己的信任程度选择“每次询问”或“允许”。
-
----
-
-## 三、日常使用与重启注意事项（必看）
-
-1. **关闭/重启服务后必须重新配置 Gemini 链接**：
-   - 默认使用 Cloudflare 免费临时隧道（`trycloudflare.com`），**每次重启电脑、停止再启动服务、或在控制台修改工具权限后点击「重启」**，公网隧道域名都会重新生成。
-   - 域名变化后，Gemini 里原来的旧连接器会报 `连接已断开 / The MCP server could not be reached`。此时需要：
-     1. 从控制台复制新的 MCP Server URL；
-     2. 在 Gemini 自定义连接器中更新 URL（或删掉旧的重新添加）并用控制台密码重新授权一次；
-     3. **在 Gemini 中新开一个对话**（避免旧对话继续缓存重启前的旧连接或旧工具列表）。
-2. **修改工具权限后需要重启生效**：
-   - 在控制台勾选/取消工具（例如新开了 `exec_command`）后，如果该项目正在运行，顶部会提示“工具权限配置已更改”，需点击 **重启** 并按上一条更新 Gemini 连接器后才会生效。
-3. **关于访问本机 `127.0.0.1` 页面**：
-   - Gemini 云端无法直接访问你电脑上的 `127.0.0.1`，但开启 `exec_command` 和 `view_image` 后，可以让 Gemini 通过本机终端请求本地端口、跑测试或调用本机无头浏览器截图再读取图片。
-4. **如何避免每次重启换域名（进阶）**：
-   - 如果希望长期使用、重启后不再去 Gemini 改链接，后续可以将 `cloudflared` 临时隧道替换为 **Cloudflare Named Tunnel（绑定自有固定域名）** 或 **Tailscale Funnel**。
-
----
-
-## 四、目录结构
-
-```text
-.
-├── console_server.py        # 本地管理台后端（Python 3.12 标准库，监听 127.0.0.1:8760）
-├── serve-workspace.py       # coding-tools-mcp 包装入口（动态工具白名单 + OAuth 元数据兼容）
-├── console-ui/              # Meta Astryx + React + TypeScript + StyleX + Vite 前端源码
-├── 打开MCP控制台.bat         # Windows 一键启动控制台并打开浏览器
-├── start-console.ps1        # 控制台后台拉起脚本（自动复用已运行实例）
-├── 启动MCP服务.bat           # 单项目命令行快速启动脚本（备用）
-├── 停止MCP服务.bat           # 停止全部本地 MCP 与隧道进程（备用）
-└── README.md                # 本说明文档
+# 2. 返回仓库根目录编译桌面端（支持安全增量更新，保留已有 .state 与运行环境）
+cd ..
+.\build-boardui.ps1 `
+  -Source '你的路径\gemini-local-bridge-main' `
+  -RuntimeZip '你的路径\gemini-local-bridge-1.0.2-win-x64-runtime.zip' `
+  -Output '你的路径\gemini-workbench-boardui'
 ```
 
-> 本地运行生成的 `oauth-password.txt`、`oauth-token-secret.txt`、`projects.json`、`logs/`、`.venv/` 和 `cloudflared.exe` 均已列入 `.gitignore`，不会被提交到 Git 仓库。
+### 第 5 步：绑定网页端 Gemini / ChatGPT
+
+1. 打开 `BridgeClient.exe`，点击左下角 **「设置与连接」**；
+2. 在 **连接网页 AI** 中选择 **「使用固定 HTTPS 域名」**，填入第 3 步的 `https://your-device.tailxxxx.ts.net:8443` 并应用；
+3. 复制生成的 **MCP 接入地址**（以 `/mcp` 结尾）和 **Owner 授权密码**，粘贴到网页端 Gemini 或 ChatGPT 的 MCP 连接配置中完成 OAuth 授权；
+4. 回到主界面，在左侧添加你的本地项目文件夹，点一下 **「设为工作区」**，即可开始协作。
+
+---
+
+## 日常使用与排错
+
+- **日常启动**：无需手动先开 Tailscale，直接双击 `BridgeClient.exe`，客户端会自动在后台唤醒 Tailscale 并恢复 Funnel 通道。
+- **网页端连不上或提示公网检测失败**：
+  1. 在 PowerShell 运行 `tailscale status`，确认账号未掉线；
+  2. 运行 `tailscale funnel status`，确认 `8443 -> http://127.0.0.1:3135` 处于 `Funnel on`；
+  3. 确认工作台右上角处于 **运行中** 状态（未开启「紧急暂停」）。
+- **安全与隐私提示**：切勿将运行目录中的 `.state/`、`oauth-store.json`、`owner-password.txt` 或 `native-client.key` 提交到任何公开代码仓库。

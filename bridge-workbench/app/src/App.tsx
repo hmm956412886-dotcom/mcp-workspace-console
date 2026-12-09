@@ -47,7 +47,6 @@ import {
 } from '@/api/bridge';
 import { ThemeToggle } from '@/components/application/theme/theme-toggle';
 import { Chip } from '@/components/base/badges/chip';
-import { Counter } from '@/components/base/badges/counter';
 import { Button } from '@/components/base/buttons/button';
 import {
   Dropdown,
@@ -238,6 +237,8 @@ export default function App() {
   const lastAuditSigRef = useRef('');
   const lastRouteRef = useRef('');
   const lastGitSigRef = useRef('');
+  const gitCacheRef = useRef<Record<string, GitSummaryResult>>({});
+  const gitReqSeqRef = useRef(0);
 
   const loadStatus = useCallback(async (force = false) => {
     try {
@@ -311,9 +312,14 @@ export default function App() {
 
   const loadProjectGit = useCallback(async (root: string, force = false) => {
     if (!root) return;
-    if (force) setLoadingGit(true);
+    const key = normPath(root);
+    const reqId = ++gitReqSeqRef.current;
+    const hasCache = Boolean(gitCacheRef.current[key]);
+    if (force && !hasCache) setLoadingGit(true);
     try {
       const res = await getGitSummary(root);
+      gitCacheRef.current[key] = res;
+      if (reqId !== gitReqSeqRef.current) return;
       const sig = JSON.stringify(res);
       if (force || sig !== lastGitSigRef.current) {
         lastGitSigRef.current = sig;
@@ -322,7 +328,7 @@ export default function App() {
     } catch {
       // keep prior
     } finally {
-      if (force) setLoadingGit(false);
+      if (reqId === gitReqSeqRef.current) setLoadingGit(false);
     }
   }, []);
 
@@ -412,13 +418,15 @@ export default function App() {
     });
   }, [status]);
 
-  // Refresh Git summary for active project
+  // Refresh Git summary for active project (instant 0ms restore from cache, silent background refresh)
   useEffect(() => {
     if (!activeProject) return;
-    lastGitSigRef.current = '';
+    const cached = gitCacheRef.current[normPath(activeProject)] ?? null;
+    lastGitSigRef.current = cached ? JSON.stringify(cached) : '';
+    setGitSummary(cached);
     setSelectedDiffFile(null);
     setDiffText('');
-    void loadProjectGit(activeProject, true);
+    void loadProjectGit(activeProject, !cached);
     const gitTimer = window.setInterval(() => {
       if (!document.hidden && appView === 'project') void loadProjectGit(activeProject, false);
     }, 8000);
@@ -930,28 +938,15 @@ export default function App() {
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <header className="glass-header z-20 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-separator-border px-5">
           {appView === 'project' ? (
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2">
               <h1 className="truncate text-[15px] font-semibold tracking-tight text-text-primary" title={activeProject}>
                 {folderBasename(activeProject)}
               </h1>
               {gitSummary?.isGit && gitSummary.branch && (
-                <span className="hidden items-center gap-1 rounded-md border border-separator-border bg-background-primary-default px-2 py-0.5 font-mono text-[11px] text-text-secondary sm:inline-flex">
-                  <RiGitBranchLine className="size-3" />
-                  {gitSummary.branch}
+                <span className="hidden max-w-[200px] shrink-0 items-center gap-1 truncate rounded-md border border-separator-border bg-background-primary-default px-2 py-0.5 font-mono text-[11px] text-text-secondary sm:inline-flex">
+                  <RiGitBranchLine className="size-3 shrink-0" />
+                  <span className="truncate">{gitSummary.branch}</span>
                 </span>
-              )}
-              <Chip color={statusChip.color} variant="subtle">
-                {statusChip.label}
-              </Chip>
-              {activeProject && status?.ok && !isActiveWorkspace && (
-                <Button
-                  variant="primary"
-                  size="xs"
-                  disabled={switchingWorkspace}
-                  onClick={() => requestSwitchWorkspace(activeProject)}
-                >
-                  {switchingWorkspace ? '切换中…' : '设为工作区'}
-                </Button>
               )}
             </div>
           ) : (
@@ -960,13 +955,27 @@ export default function App() {
                 返回项目
               </Button>
               <h1 className="truncate text-[15px] font-semibold tracking-tight text-text-primary">设置与连接</h1>
-              <Chip color={statusChip.color} variant="subtle">
-                {statusChip.label}
-              </Chip>
             </div>
           )}
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {appView === 'project' && activeProject && status?.ok && !isActiveWorkspace && (
+              <Button
+                variant="primary"
+                size="xs"
+                disabled={switchingWorkspace}
+                onClick={() => requestSwitchWorkspace(activeProject)}
+              >
+                {switchingWorkspace ? '切换中…' : '设为工作区'}
+              </Button>
+            )}
+
+            <Chip color={statusChip.color} variant="subtle">
+              {statusChip.label}
+            </Chip>
+
+            <span className="mx-0.5 h-4 w-px bg-separator-border" aria-hidden="true" />
+
             {appView === 'project' && activeProject && (
               <>
                 <Button
