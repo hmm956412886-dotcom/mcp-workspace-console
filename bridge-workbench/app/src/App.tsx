@@ -172,6 +172,17 @@ export default function App() {
   const [appView, setAppView] = useState<AppView>('project');
   const [stageTab, setStageTab] = useState<StageTab>('review');
   const [splitPreview, setSplitPreview] = useState(false);
+  const [splitRatio, setSplitRatio] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('lb.splitRatio'));
+      if (Number.isFinite(saved) && saved >= 28 && saved <= 72) return saved;
+    } catch {
+      // ignore
+    }
+    return 50;
+  });
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('connect');
 
@@ -932,6 +943,37 @@ export default function App() {
   const showPreviewSplit = splitPreview && stageTab !== 'preview';
   const showPreviewAny = showPreviewFull || showPreviewSplit;
 
+  const startSplitDrag = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const container = splitContainerRef.current;
+      if (!container) return;
+      setIsDraggingSplit(true);
+      const rect = container.getBoundingClientRect();
+      let latestRatio = splitRatio;
+
+      const onMove = (ev: MouseEvent) => {
+        if (rect.width <= 0) return;
+        const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+        latestRatio = Math.max(28, Math.min(72, Math.round(pct * 10) / 10));
+        setSplitRatio(latestRatio);
+      };
+      const onUp = () => {
+        setIsDraggingSplit(false);
+        try {
+          window.localStorage.setItem('lb.splitRatio', String(latestRatio));
+        } catch {
+          // ignore
+        }
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [splitRatio]
+  );
+
   return (
     <div className="flex h-screen w-full overflow-hidden bg-background-secondary-default text-text-primary">
       {/* LEFT SIDEBAR: PROJECTS + SETTINGS DOCK */}
@@ -1207,7 +1249,7 @@ export default function App() {
                   iconOnly
                   leadingIcon={RiLayoutColumnLine}
                   aria-label="切换分屏预览"
-                  title={splitPreview && stageTab !== 'preview' ? '关闭右侧分屏预览 (Ctrl+\\)' : '右侧 50/50 分屏预览 (Ctrl+\\)'}
+                  title={splitPreview && stageTab !== 'preview' ? '关闭右侧分屏预览 (Ctrl+\\)' : '右侧可拖拽分屏预览 (Ctrl+\\)'}
                   onClick={toggleSplitPreview}
                 />
                 <Button
@@ -1328,10 +1370,23 @@ export default function App() {
                 </Button>
               </div>
             )}
-            <main className="flex min-h-0 flex-1 gap-3 overflow-hidden p-3.5">
+            <main
+              ref={splitContainerRef}
+              className={cx(
+                'flex min-h-0 flex-1 overflow-hidden p-3.5',
+                !showPreviewSplit && 'gap-3',
+                isDraggingSplit && 'cursor-col-resize select-none'
+              )}
+            >
             {/* PRIMARY STAGE (Hidden only when Preview is full-stage) */}
             {!showPreviewFull && (
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              <div
+                style={showPreviewSplit ? { width: `${splitRatio}%` } : undefined}
+                className={cx(
+                  'flex min-h-0 min-w-0 flex-col overflow-hidden',
+                  showPreviewSplit ? 'shrink-0' : 'flex-1'
+                )}
+              >
                 {/* STAGE 1: REVIEW (Working Tree Diff + Recent Commits Diff) */}
                 {stageTab === 'review' && (
                   <div key="review" className="animate-page-enter flex min-h-0 flex-1 gap-3 overflow-hidden">
@@ -1641,6 +1696,8 @@ export default function App() {
                 >
                   <FileExplorerPane
                     projectRoot={activeProject}
+                    autoCollapseTree={showPreviewSplit}
+                    isDragging={isDraggingSplit}
                     onPreviewHtml={openHtmlInPreview}
                     onNotify={showMsg}
                     onCopyText={(text, label) => void handleCopyText(text, label)}
@@ -1675,7 +1732,36 @@ export default function App() {
               </div>
             )}
 
-            {/* KEEP-ALIVE PREVIEW STAGE (Full-stage in Preview mode, 50/50 split when Split View is on, instant 0ms resume!) */}
+            {/* DRAGGABLE RESIZE HANDLE (Active only in Split Mode; double-click resets to 50%) */}
+            {showPreviewSplit && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="拖拽调节分屏比例（双击还原 50%）"
+                title="拖拽调节左右比例 · 双击还原 50%"
+                onMouseDown={startSplitDrag}
+                onDoubleClick={() => {
+                  setSplitRatio(50);
+                  try {
+                    window.localStorage.setItem('lb.splitRatio', '50');
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="group flex w-3 shrink-0 cursor-col-resize items-center justify-center"
+              >
+                <div
+                  className={cx(
+                    'h-12 w-1 rounded-full transition-all duration-150',
+                    isDraggingSplit
+                      ? 'h-20 bg-text-primary/60'
+                      : 'bg-separator-border group-hover:h-16 group-hover:bg-text-secondary/60'
+                  )}
+                />
+              </div>
+            )}
+
+            {/* KEEP-ALIVE PREVIEW STAGE (Full-stage in Preview mode, draggable resizable split when Split View is on) */}
             <div
               className={cx(
                 'min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
@@ -1685,6 +1771,9 @@ export default function App() {
               <PreviewPane
                 activeUrl={previewState.url}
                 localDoc={previewState.localDoc}
+                isSplit={showPreviewSplit}
+                isDragging={isDraggingSplit}
+                onCloseSplit={() => setSplitPreview(false)}
                 onNavigateUrl={(url) => updatePreviewState((prev) => ({ ...prev, url }))}
                 onClearLocalDoc={() => updatePreviewState((prev) => ({ ...prev, localDoc: null }))}
               />

@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from 'react';
 import {
+  RiCloseLine,
   RiComputerLine,
   RiExternalLinkLine,
   RiGlobalLine,
@@ -36,6 +37,9 @@ export function buildLocalPreviewUrl(projectRoot: string, relPath: string): stri
 export interface PreviewPaneProps {
   activeUrl: string;
   localDoc: { title: string; url: string } | null;
+  isSplit?: boolean;
+  isDragging?: boolean;
+  onCloseSplit?: () => void;
   onNavigateUrl: (url: string) => void;
   onClearLocalDoc: () => void;
 }
@@ -43,6 +47,9 @@ export interface PreviewPaneProps {
 export const PreviewPane = memo(function PreviewPane({
   activeUrl,
   localDoc,
+  isSplit = false,
+  isDragging = false,
+  onCloseSplit,
   onNavigateUrl,
   onClearLocalDoc,
 }: PreviewPaneProps) {
@@ -81,7 +88,7 @@ export const PreviewPane = memo(function PreviewPane({
               if (e.key === 'Enter') submitUrl();
             }}
             placeholder="http://127.0.0.1:5173"
-            className="h-7.5 min-w-[160px] flex-1 py-0 font-mono text-[12px]"
+            className="h-7.5 min-w-[140px] flex-1 py-0 font-mono text-[12px]"
           />
           <Button variant="primary" size="xs" onClick={() => submitUrl()}>
             打开
@@ -108,9 +115,9 @@ export const PreviewPane = memo(function PreviewPane({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           {/* Quick Localhost Presets */}
-          <div className="hidden items-center gap-1 md:flex">
+          <div className="hidden items-center gap-1 lg:flex">
             {PREVIEW_PRESETS.map((preset) => (
               <button
                 key={preset}
@@ -156,6 +163,18 @@ export const PreviewPane = memo(function PreviewPane({
               );
             })}
           </div>
+
+          {isSplit && onCloseSplit && (
+            <Button
+              variant="ghost"
+              size="xs"
+              iconOnly
+              leadingIcon={RiCloseLine}
+              aria-label="关闭分屏预览"
+              title="关闭右侧分屏预览 (Ctrl+\)"
+              onClick={onCloseSplit}
+            />
+          )}
         </div>
       </div>
 
@@ -181,16 +200,15 @@ export const PreviewPane = memo(function PreviewPane({
               key={`${reloadKey}-${effectiveSrc}`}
               title={localDoc?.title || '本地服务预览'}
               src={effectiveSrc}
-              className="h-full w-full border-0 bg-white"
+              className={cx('h-full w-full border-0 bg-white', isDragging && 'pointer-events-none')}
             />
           </div>
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center text-[13px] text-text-secondary">
             <RiGlobalLine className="size-9 opacity-30" />
-            <div className="font-medium text-text-primary">全宽内置预览器（切换视图自动保活不刷新）</div>
+            <div className="font-medium text-text-primary">独立浏览器预览（切换视图自动保活）</div>
             <p className="max-w-sm text-[12px] leading-relaxed">
-              点击上方 <code className="font-mono">:5173</code> / <code className="font-mono">:3000</code> 连接本地开发服务，或在「文件 / 审查」中点任意{' '}
-              <code className="font-mono">.html</code> 文件直接在此验收桌面、平板与手机效果。
+              点击上方 <code className="font-mono">:5173</code> / <code className="font-mono">:3000</code> 连接本地开发服务，或在地址栏输入任意本机端口地址。
             </p>
           </div>
         )}
