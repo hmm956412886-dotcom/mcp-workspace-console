@@ -61,6 +61,7 @@ try {
     if (Test-Path -LiteralPath $Output) {
         # Safe in-place update: preserve .state, node_modules, .venv, and workspaces
         Copy-Item -LiteralPath $entry -Destination (Join-Path $Output 'BridgeClient.exe') -Force
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'client\bridge-v2.ico') -Destination (Join-Path $Output 'bridge-v2.ico') -Force
     } else {
         Move-Item -LiteralPath $runtime -Destination $Output
     }
