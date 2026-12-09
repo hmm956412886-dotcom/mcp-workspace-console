@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   RiArrowGoBackLine,
   RiCheckLine,
@@ -11,23 +11,20 @@ import {
 
 import { Button } from '@/components/base/buttons/button';
 import { Spinner } from '@/components/base/spinner/spinner';
+import { useVirtualWindow } from '@/hooks/useVirtualWindow';
+import { type ParsedDiffLine, parsedDiffCache } from '@/utils/cache';
 import { cx } from '@/utils/cx';
 
 const DIFF_ROW_HEIGHT = 20;
-const DIFF_OVERSCAN = 20;
-const DIFF_VIRTUAL_THRESHOLD = 260;
 
-interface ParsedLine {
-  kind: 'hunk' | 'add' | 'del' | 'ctx' | 'meta';
-  oldNo: string;
-  newNo: string;
-  text: string;
-}
-
-function parseUnifiedDiff(raw: string): ParsedLine[] {
+function parseUnifiedDiff(raw: string, cacheKey?: string): ParsedDiffLine[] {
   if (!raw.trim()) return [];
+  if (cacheKey) {
+    const hit = parsedDiffCache.get(cacheKey);
+    if (hit) return hit;
+  }
   const lines = raw.replace(/\r\n/g, '\n').split('\n');
-  const out: ParsedLine[] = [];
+  const out: ParsedDiffLine[] = [];
   let oldNum = 0;
   let newNum = 0;
 
@@ -66,6 +63,7 @@ function parseUnifiedDiff(raw: string): ParsedLine[] {
       });
     }
   }
+  if (cacheKey) parsedDiffCache.set(cacheKey, out);
   return out;
 }
 
@@ -73,6 +71,7 @@ export interface DiffViewerProps {
   projectRoot: string;
   filePath: string;
   diff: string;
+  cacheKey?: string;
   added?: number;
   deleted?: number;
   untracked?: boolean;
@@ -88,6 +87,7 @@ export const DiffViewer = memo(function DiffViewer({
   projectRoot,
   filePath,
   diff,
+  cacheKey,
   added = 0,
   deleted = 0,
   untracked = false,
@@ -101,36 +101,20 @@ export const DiffViewer = memo(function DiffViewer({
   const [confirmRevert, setConfirmRevert] = useState(false);
   const [reverting, setReverting] = useState(false);
   const [copiedAi, setCopiedAi] = useState(false);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewHeight, setViewHeight] = useState(640);
 
-  // Reset armed revert & scroll position whenever switching files or projects
   useEffect(() => {
     setConfirmRevert(false);
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = 0;
-      setScrollTop(0);
-      setViewHeight(scrollRef.current.clientHeight || 640);
-    }
   }, [filePath, projectRoot]);
 
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => setViewHeight(el.clientHeight || 640));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
   const isHtml = /\.(html?|htm)$/i.test(filePath);
-  const parsed = useMemo(() => parseUnifiedDiff(diff), [diff]);
-  const isVirtual = parsed.length > DIFF_VIRTUAL_THRESHOLD;
-  const startIdx = isVirtual ? Math.max(0, Math.floor(scrollTop / DIFF_ROW_HEIGHT) - DIFF_OVERSCAN) : 0;
-  const visibleCount = isVirtual ? Math.ceil(viewHeight / DIFF_ROW_HEIGHT) + DIFF_OVERSCAN * 2 : parsed.length;
-  const endIdx = isVirtual ? Math.min(parsed.length, startIdx + visibleCount) : parsed.length;
-  const topPad = isVirtual ? startIdx * DIFF_ROW_HEIGHT : 0;
-  const bottomPad = isVirtual ? Math.max(0, (parsed.length - endIdx) * DIFF_ROW_HEIGHT) : 0;
+  const parsed = useMemo(() => parseUnifiedDiff(diff, cacheKey), [diff, cacheKey]);
+  const { containerRef, isVirtual, startIdx, endIdx, topPad, bottomPad, onScroll } = useVirtualWindow({
+    count: parsed.length,
+    rowHeight: DIFF_ROW_HEIGHT,
+    overscan: 20,
+    threshold: 260,
+    resetKey: `${projectRoot}::${filePath}`,
+  });
 
   const fullPath = useMemo(() => {
     const cleanRoot = projectRoot.replace(/[\\/]+$/, '');
@@ -246,8 +230,8 @@ export const DiffViewer = memo(function DiffViewer({
 
       {/* Virtualized Diff Code Canvas */}
       <div
-        ref={scrollRef}
-        onScroll={isVirtual ? (e) => setScrollTop(e.currentTarget.scrollTop) : undefined}
+        ref={containerRef}
+        onScroll={isVirtual ? onScroll : undefined}
         className="min-h-0 flex-1 overflow-auto font-mono text-[12px] leading-[20px]"
       >
         {loading ? (

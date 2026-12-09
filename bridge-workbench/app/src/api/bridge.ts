@@ -141,6 +141,75 @@ export interface GitDiffResult {
   error?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Native WebView2 Full-Duplex RPC + Single Shared Message Dispatcher
+// Bypasses local HTTP / WebResourceRequested / Stream overhead (<0.3ms calls)
+// ---------------------------------------------------------------------------
+interface WebView2Bridge {
+  postMessage: (msg: string) => void;
+  addEventListener: (type: string, fn: (e: { data: unknown }) => void) => void;
+}
+
+interface PendingRpc {
+  resolve: (data: unknown) => void;
+  reject: (err: Error) => void;
+  timer: number;
+}
+
+let rpcSeq = 0;
+let bridgeListenerBound = false;
+const pendingRpcs = new Map<number, PendingRpc>();
+const fsChangedListeners = new Set<(root: string) => void>();
+
+function getWebView(): WebView2Bridge | null {
+  return (
+    (window as unknown as { chrome?: { webview?: WebView2Bridge } }).chrome?.webview ?? null
+  );
+}
+
+function ensureBridgeListener(wv: WebView2Bridge): void {
+  if (bridgeListenerBound) return;
+  bridgeListenerBound = true;
+  wv.addEventListener('message', (e) => {
+    try {
+      const msg = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'rpc-res' && typeof msg.id === 'number') {
+        const entry = pendingRpcs.get(msg.id);
+        if (!entry) return;
+        pendingRpcs.delete(msg.id);
+        window.clearTimeout(entry.timer);
+        if (msg.ok) entry.resolve(msg.data);
+        else entry.reject(new Error(String(msg.error || 'RPC 调用失败')));
+        return;
+      }
+      if (msg.type === 'fs-changed' && typeof msg.root === 'string') {
+        for (const fn of fsChangedListeners) fn(msg.root);
+      }
+    } catch {
+      // ignore malformed messages
+    }
+  });
+}
+
+export function postNativeMessage(payload: Record<string, unknown>): void {
+  try {
+    getWebView()?.postMessage(JSON.stringify(payload));
+  } catch {
+    // ignore outside WebView2
+  }
+}
+
+export function subscribeDesktopFsChanged(handler: (root: string) => void): () => void {
+  const wv = getWebView();
+  if (!wv) return () => {};
+  ensureBridgeListener(wv);
+  fsChangedListeners.add(handler);
+  return () => {
+    fsChangedListeners.delete(handler);
+  };
+}
+
 export function apiFetch(url: string, options: RequestInit = {}) {
   return fetch(url, {
     ...options,
@@ -166,69 +235,78 @@ export async function postJson<T>(url: string, body?: unknown, useSession = true
   return res.json() as Promise<T>;
 }
 
-export const listProjectFiles = (root: string, relPath = '', showHidden = false) =>
-  postJson<FsListResult>('/desktop/fs/list', { root, relPath, showHidden }, false);
-
-export const readProjectFile = (root: string, relPath: string) =>
-  postJson<FsReadResult>('/desktop/fs/read', { root, relPath }, false);
-
-export const openLocalPath = (path: string, mode: 'default' | 'reveal' | 'vscode' | 'terminal' = 'default') =>
-  postJson<{ ok: boolean; error?: string }>('/desktop/fs/open', { path, mode }, false);
-
-export const openExternalUrl = (url: string) =>
-  postJson<{ ok: boolean; error?: string }>('/desktop/open-url', { url }, false);
-
-export const getGitSummary = (root: string, force = false) =>
-  postJson<GitSummaryResult>('/desktop/git/summary', { root, force }, false);
-
-export function subscribeDesktopFsChanged(handler: (root: string) => void): () => void {
-  const wv = (
-    window as unknown as {
-      chrome?: {
-        webview?: {
-          addEventListener: (type: string, fn: (e: { data: unknown }) => void) => void;
-          removeEventListener: (type: string, fn: (e: { data: unknown }) => void) => void;
-        };
-      };
-    }
-  ).chrome?.webview;
-  if (!wv) return () => {};
-  const listener = (e: { data: unknown }) => {
-    try {
-      const msg = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
-      if (msg && msg.type === 'fs-changed' && typeof msg.root === 'string') {
-        handler(msg.root);
-      }
-    } catch {
-      // ignore malformed messages
-    }
-  };
-  wv.addEventListener('message', listener);
-  return () => wv.removeEventListener('message', listener);
+export function desktopRpc<T>(route: string, body?: Record<string, unknown>): Promise<T> {
+  const wv = getWebView();
+  if (wv) {
+    ensureBridgeListener(wv);
+    const id = ++rpcSeq;
+    return new Promise<T>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        pendingRpcs.delete(id);
+        reject(new Error(`RPC 超时: ${route}`));
+      }, 45000);
+      pendingRpcs.set(id, {
+        resolve: (d) => resolve(d as T),
+        reject,
+        timer,
+      });
+      wv.postMessage(JSON.stringify({ type: 'rpc', id, route, body: body ?? {} }));
+    });
+  }
+  const space = route.indexOf(' ');
+  const verb = space > 0 ? route.slice(0, space) : 'POST';
+  const path = space > 0 ? route.slice(space + 1) : route;
+  return verb === 'GET' ? getJson<T>(path, false) : postJson<T>(path, body, false);
 }
 
+export const getDesktopEnvironment = () =>
+  desktopRpc<DesktopEnvironment>('GET /desktop/environment');
+
+export const getDesktopRoute = () =>
+  desktopRpc<{ result?: string; error?: string }>('GET /desktop/route');
+
+export const startDesktopBridge = () =>
+  desktopRpc<{ ok: boolean; error?: string }>('POST /desktop/start');
+
+export const selectDesktopFolder = () =>
+  desktopRpc<{ ok?: boolean; path?: string; error?: string }>('POST /api/select-folder');
+
+export const listProjectFiles = (root: string, relPath = '', showHidden = false) =>
+  desktopRpc<FsListResult>('POST /desktop/fs/list', { root, relPath, showHidden });
+
+export const readProjectFile = (root: string, relPath: string) =>
+  desktopRpc<FsReadResult>('POST /desktop/fs/read', { root, relPath });
+
+export const openLocalPath = (path: string, mode: 'default' | 'reveal' | 'vscode' | 'terminal' = 'default') =>
+  desktopRpc<{ ok: boolean; error?: string }>('POST /desktop/fs/open', { path, mode });
+
+export const openExternalUrl = (url: string) =>
+  desktopRpc<{ ok: boolean; error?: string }>('POST /desktop/open-url', { url });
+
+export const getGitSummary = (root: string, force = false) =>
+  desktopRpc<GitSummaryResult>('POST /desktop/git/summary', { root, force });
+
 export const getGitDiff = (root: string, filePath: string, untracked = false) =>
-  postJson<GitDiffResult>('/desktop/git/diff', { root, filePath, untracked }, false);
+  desktopRpc<GitDiffResult>('POST /desktop/git/diff', { root, filePath, untracked });
 
 export const getGitCommitFiles = (root: string, commitHash: string) =>
-  postJson<{ ok: boolean; commitHash: string; files: GitChangedFile[]; error?: string }>(
-    '/desktop/git/commit-files',
-    { root, commitHash },
-    false
+  desktopRpc<{ ok: boolean; commitHash: string; files: GitChangedFile[]; error?: string }>(
+    'POST /desktop/git/commit-files',
+    { root, commitHash }
   );
 
 export const getGitCommitFileDiff = (root: string, commitHash: string, filePath: string) =>
-  postJson<GitDiffResult>('/desktop/git/commit-diff', { root, commitHash, filePath }, false);
+  desktopRpc<GitDiffResult>('POST /desktop/git/commit-diff', { root, commitHash, filePath });
 
 export const revertGitFile = (root: string, filePath: string, untracked = false) =>
-  postJson<{ ok: boolean; message?: string; error?: string }>(
-    '/desktop/git/revert',
-    { root, filePath, untracked },
-    false
-  );
+  desktopRpc<{ ok: boolean; message?: string; error?: string }>('POST /desktop/git/revert', {
+    root,
+    filePath,
+    untracked,
+  });
 
 export const getProjectsRegistry = () =>
-  getJson<{ ok: boolean; projects: string[] }>('/desktop/projects', false);
+  desktopRpc<{ ok: boolean; projects: string[] }>('GET /desktop/projects');
 
 export const saveProjectsRegistry = (projects: string[]) =>
-  postJson<{ ok: boolean; projects: string[] }>('/desktop/projects', { projects }, false);
+  desktopRpc<{ ok: boolean; projects: string[] }>('POST /desktop/projects', { projects });

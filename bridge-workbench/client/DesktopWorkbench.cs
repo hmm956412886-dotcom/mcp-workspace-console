@@ -51,6 +51,7 @@ sealed partial class DesktopWorkbench : Form
     bool currentDark;
 
     internal DesktopWorkbench() {
+        json.MaxJsonLength = 16 * 1024 * 1024;
         Text = "Local Bridge";
         double dpiScale = GetSystemDpiScale();
         var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -277,8 +278,69 @@ sealed partial class DesktopWorkbench : Form
         });
     }
 
+    static JavaScriptSerializer NewJson() {
+        return new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+    }
+
+    void PrewarmActiveProject() {
+        Task.Run(() => {
+            try {
+                var ser = NewJson();
+                string root = "";
+                string settingsPath = Path.Combine(state, "settings.json");
+                if (!String.IsNullOrWhiteSpace(state) && File.Exists(settingsPath)) {
+                    var s = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(settingsPath));
+                    root = GetStr(s, "workspace");
+                }
+                if (String.IsNullOrWhiteSpace(root)) {
+                    var reg = ProjectInspector.LoadProjectsRegistry(ser) as Dictionary<string, object>;
+                    object rawList;
+                    if (reg != null && reg.TryGetValue("projects", out rawList) && rawList is System.Collections.IEnumerable) {
+                        foreach (var item in (System.Collections.IEnumerable)rawList) {
+                            string p = Convert.ToString(item);
+                            if (!String.IsNullOrWhiteSpace(p) && Directory.Exists(p)) { root = p; break; }
+                        }
+                    }
+                }
+                if (!String.IsNullOrWhiteSpace(root) && Directory.Exists(root)) {
+                    UpdateWatcher(root);
+                    ProjectInspector.ListDirectory(root, "", false);
+                    ProjectInspector.GetGitSummary(root, false);
+                }
+            } catch { }
+        });
+    }
+
+    async void HandleRpcMessageAsync(Dictionary<string, object> msg) {
+        object rawId;
+        if (!msg.TryGetValue("id", out rawId) || rawId == null) return;
+        string route = GetStr(msg, "route");
+        object rawBody;
+        var body = msg.TryGetValue("body", out rawBody) ? rawBody as Dictionary<string, object> : null;
+        string payload;
+        try {
+            Func<Dictionary<string, object>, Task<object>> handler;
+            if (!desktopRoutes.TryGetValue(route, out handler)) {
+                payload = NewJson().Serialize(new { type = "rpc-res", id = rawId, ok = false, error = "Unknown RPC route: " + route });
+            } else {
+                object result = await handler(body ?? new Dictionary<string, object>());
+                payload = await Task.Run(() => NewJson().Serialize(new { type = "rpc-res", id = rawId, ok = true, data = result }));
+            }
+        } catch (Exception ex) {
+            payload = NewJson().Serialize(new { type = "rpc-res", id = rawId, ok = false, error = ex.Message });
+        }
+        if (IsDisposed || !IsHandleCreated) return;
+        try {
+            BeginInvoke((Action)(() => {
+                try { if (!IsDisposed && view.CoreWebView2 != null) view.CoreWebView2.PostWebMessageAsJson(payload); }
+                catch { }
+            }));
+        } catch { }
+    }
+
     async void OpenWorkbench(object sender, EventArgs args) {
         EnsureTailscaleRunning();
+        PrewarmActiveProject();
         try {
             string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Omni Local Bridge", "Workbench");
             await view.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, profile));
@@ -305,8 +367,12 @@ sealed partial class DesktopWorkbench : Form
             web.WebMessageReceived += (s, e) => {
                 try {
                     var msg = json.Deserialize<Dictionary<string, object>>(e.TryGetWebMessageAsString());
-                    if (msg != null && Convert.ToString(msg["type"]) == "theme") {
-                        bool isDark = Convert.ToBoolean(msg["dark"]);
+                    if (msg == null) return;
+                    string msgType = GetStr(msg, "type");
+                    if (msgType == "rpc") {
+                        HandleRpcMessageAsync(msg);
+                    } else if (msgType == "theme") {
+                        bool isDark = GetBool(msg, "dark");
                         BeginInvoke((Action)(() => ApplyWindowChrome(isDark)));
                     }
                 } catch { }

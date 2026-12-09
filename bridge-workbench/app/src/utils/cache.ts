@@ -1,5 +1,12 @@
 import type { FsEntry, FsReadResult } from '@/api/bridge';
 
+export interface ParsedDiffLine {
+  kind: 'hunk' | 'add' | 'del' | 'ctx' | 'meta';
+  oldNo: string;
+  newNo: string;
+  text: string;
+}
+
 export class LruCache<V> {
   private readonly max: number;
   private readonly map = new Map<string, V>();
@@ -41,6 +48,7 @@ export class LruCache<V> {
 export const fileContentCache = new LruCache<FsReadResult>(64);
 export const dirListCache = new LruCache<FsEntry[]>(128);
 export const diffTextCache = new LruCache<string>(96);
+export const parsedDiffCache = new LruCache<ParsedDiffLine[]>(96);
 
 export function normCacheRoot(root: string): string {
   return (root || '').trim().replace(/[\\/]+$/, '').toLowerCase();
@@ -52,6 +60,7 @@ export function invalidateProjectCaches(root: string): void {
   dirListCache.deleteByPrefix(prefix);
   // Only invalidate working-tree diffs (prefix `${root}::working::`), immutable commit diffs stay cached!
   diffTextCache.deleteByPrefix(`${prefix}working::`);
+  parsedDiffCache.deleteByPrefix(`${prefix}working::`);
 }
 
 // Debounced Hover Prefetcher — warms LRU cache on 70ms mouseover so click opens in 0ms
