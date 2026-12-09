@@ -1112,11 +1112,11 @@ export default function App() {
                 </span>
               )}
             </button>
-            <div className="flex items-center justify-between rounded-[10px] px-2.5 pt-1">
-              <span className="truncate text-[11px] tabular-nums text-text-secondary" title={liveRoute}>
+            <div className="flex items-center justify-between gap-2 rounded-[10px] px-2.5 py-1">
+              <span className="min-w-0 truncate text-[11px] tabular-nums text-text-secondary" title={liveRoute}>
                 {status?.ok ? <LiveUptime baseSec={uptimeAnchor.baseSec} syncedAt={uptimeAnchor.syncedAt} /> : '外观主题'}
               </span>
-              <ThemeToggle size="small" />
+              <ThemeToggle appearance="sidebar-segmented" size="small" className="shrink-0" />
             </div>
           </div>
         </div>
@@ -1678,7 +1678,7 @@ export default function App() {
                         )}
                         <Button
                           variant="secondary"
-                          size="xs"
+                          size="small"
                           leadingIcon={RiTerminalBoxLine}
                           disabled={!activeProject}
                           onClick={() => void handleOpenPath(activeProject, 'terminal')}

@@ -81,7 +81,7 @@ export const PreviewPane = memo(function PreviewPane({
               if (e.key === 'Enter') submitUrl();
             }}
             placeholder="http://127.0.0.1:5173"
-            className="min-w-[160px] flex-1 font-mono text-[12px]"
+            className="h-7.5 min-w-[160px] flex-1 py-0 font-mono text-[12px]"
           />
           <Button variant="primary" size="xs" onClick={() => submitUrl()}>
             打开

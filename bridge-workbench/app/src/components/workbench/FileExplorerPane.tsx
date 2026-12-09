@@ -145,7 +145,7 @@ export const FileExplorerPane = memo(function FileExplorerPane({
           />
           <Button
             variant="ghost"
-            size="xs"
+            size="small"
             iconOnly
             leadingIcon={RiRefreshLine}
             aria-label="刷新文件树"
