@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   RiArrowDownSLine,
   RiArrowRightSLine,
@@ -27,11 +27,21 @@ import {
   listProjectFiles,
   openLocalPath,
   readProjectFile,
+  subscribeDesktopFsChanged,
 } from '@/api/bridge';
 import { Button } from '@/components/base/buttons/button';
 import { SearchField } from '@/components/base/search-field/search-field';
 import { Spinner } from '@/components/base/spinner/spinner';
 import { buildLocalPreviewUrl, type ViewportMode } from '@/components/workbench/PreviewPane';
+import { VirtualCodeView } from '@/components/workbench/VirtualCodeView';
+import {
+  cancelPrefetch,
+  dirListCache,
+  fileContentCache,
+  invalidateProjectCaches,
+  normCacheRoot,
+  schedulePrefetch,
+} from '@/utils/cache';
 import { cx } from '@/utils/cx';
 
 type HtmlViewMode = 'preview' | 'code' | 'split';
@@ -44,6 +54,7 @@ function formatBytes(bytes: number) {
 
 export interface FileExplorerPaneProps {
   projectRoot: string;
+  isActiveTab?: boolean;
   autoCollapseTree?: boolean;
   isDragging?: boolean;
   onPreviewHtml: (relPath: string) => void;
@@ -53,6 +64,7 @@ export interface FileExplorerPaneProps {
 
 export const FileExplorerPane = memo(function FileExplorerPane({
   projectRoot,
+  isActiveTab = true,
   autoCollapseTree = false,
   isDragging = false,
   onPreviewHtml,
@@ -71,6 +83,11 @@ export const FileExplorerPane = memo(function FileExplorerPane({
   const [viewport, setViewport] = useState<ViewportMode>('desktop');
   const [previewKey, setPreviewKey] = useState(0);
 
+  // Remember last opened file per project for instant 0ms resume on project switch
+  const lastFileByProjectRef = useRef<Record<string, string | null>>({});
+  const selectedFileRef = useRef<string | null>(null);
+  selectedFileRef.current = selectedFile;
+
   // Auto-yield file tree width when external split preview is open to avoid cramped 4-column layouts
   useEffect(() => {
     if (autoCollapseTree && selectedFile) {
@@ -81,12 +98,21 @@ export const FileExplorerPane = memo(function FileExplorerPane({
   }, [autoCollapseTree, selectedFile]);
 
   const loadDir = useCallback(
-    async (relPath = '') => {
+    async (relPath = '', force = false) => {
       if (!projectRoot) return;
+      const cacheKey = `${normCacheRoot(projectRoot)}::${relPath}`;
+      if (!force) {
+        const hit = dirListCache.get(cacheKey);
+        if (hit) {
+          setTreeMap((prev) => ({ ...prev, [relPath]: hit }));
+          return;
+        }
+      }
       if (relPath === '') setLoadingTree(true);
       try {
         const res = await listProjectFiles(projectRoot, relPath);
         if (res.ok) {
+          dirListCache.set(cacheKey, res.entries);
           setTreeMap((prev) => ({ ...prev, [relPath]: res.entries }));
         }
       } catch (err) {
@@ -98,15 +124,88 @@ export const FileExplorerPane = memo(function FileExplorerPane({
     [onNotify, projectRoot]
   );
 
+  const handleOpenFile = useCallback(
+    async (relPath: string, force = false) => {
+      if (!projectRoot) return;
+      const rootKey = normCacheRoot(projectRoot);
+      const cacheKey = `${rootKey}::${relPath}`;
+      lastFileByProjectRef.current[rootKey] = relPath;
+      setSelectedFile(relPath);
+
+      const lower = relPath.toLowerCase();
+      if (!force && (lower.endsWith('.html') || lower.endsWith('.htm'))) {
+        setHtmlMode('preview');
+        setPreviewKey((k) => k + 1);
+      }
+
+      if (!force) {
+        const cached = fileContentCache.get(cacheKey);
+        if (cached) {
+          setFileContent(cached);
+          setLoadingFile(false);
+          return;
+        }
+      }
+
+      setLoadingFile(true);
+      try {
+        const res = await readProjectFile(projectRoot, relPath);
+        fileContentCache.set(cacheKey, res);
+        if (selectedFileRef.current === relPath) {
+          setFileContent(res);
+        }
+      } catch (err) {
+        onNotify('读取文件失败：' + (err as Error).message, true);
+      } finally {
+        if (selectedFileRef.current === relPath) setLoadingFile(false);
+      }
+    },
+    [onNotify, projectRoot]
+  );
+
+  // Restore project root tree & last opened file with 0ms cache hit
   useEffect(() => {
-    setTreeMap({});
-    setExpanded({});
     setFileFilter('');
-    setSelectedFile(null);
-    setFileContent(null);
     setTreeCollapsed(false);
-    if (projectRoot) void loadDir('');
-  }, [loadDir, projectRoot]);
+    if (!projectRoot) {
+      setTreeMap({});
+      setExpanded({});
+      setSelectedFile(null);
+      setFileContent(null);
+      return;
+    }
+    const rootKey = normCacheRoot(projectRoot);
+    const cachedRoot = dirListCache.get(`${rootKey}::`);
+    setTreeMap(cachedRoot ? { '': cachedRoot } : {});
+    setExpanded({});
+    if (!cachedRoot) void loadDir('');
+
+    const prevFile = lastFileByProjectRef.current[rootKey] ?? null;
+    if (prevFile) {
+      void handleOpenFile(prevFile);
+    } else {
+      setSelectedFile(null);
+      setFileContent(null);
+    }
+  }, [handleOpenFile, loadDir, projectRoot]);
+
+  // Real-time FileSystemWatcher hot-reload: invalidate LRU cache and refresh open file / HTML preview live!
+  useEffect(() => {
+    if (!projectRoot) return;
+    const rootKey = normCacheRoot(projectRoot);
+    return subscribeDesktopFsChanged((changedRoot) => {
+      if (normCacheRoot(changedRoot) !== rootKey || document.hidden) return;
+      invalidateProjectCaches(projectRoot);
+      void loadDir('', true);
+      const cur = selectedFileRef.current;
+      if (cur) {
+        void handleOpenFile(cur, true);
+        if (/\.(html?|htm|css|js)$/i.test(cur)) {
+          setPreviewKey((k) => k + 1);
+        }
+      }
+    });
+  }, [handleOpenFile, loadDir, projectRoot]);
 
   const handleToggleDir = (relPath: string) => {
     const next = !expanded[relPath];
@@ -114,30 +213,12 @@ export const FileExplorerPane = memo(function FileExplorerPane({
     if (next && !treeMap[relPath]) void loadDir(relPath);
   };
 
-  const handleOpenFile = async (relPath: string) => {
-    if (!projectRoot) return;
-    setSelectedFile(relPath);
-    const lower = relPath.toLowerCase();
-    if (lower.endsWith('.html') || lower.endsWith('.htm')) {
-      setHtmlMode('preview');
-      setPreviewKey((k) => k + 1);
-    }
-    setLoadingFile(true);
-    try {
-      const res = await readProjectFile(projectRoot, relPath);
-      setFileContent(res);
-    } catch (err) {
-      onNotify('读取文件失败：' + (err as Error).message, true);
-    } finally {
-      setLoadingFile(false);
-    }
-  };
-
-  const handleCloseFile = () => {
+  const handleCloseFile = useCallback(() => {
+    if (projectRoot) lastFileByProjectRef.current[normCacheRoot(projectRoot)] = null;
     setSelectedFile(null);
     setFileContent(null);
     setTreeCollapsed(false);
-  };
+  }, [projectRoot]);
 
   const handleSystemOpen = async (targetPath: string, mode: 'default' | 'reveal' | 'vscode' | 'terminal') => {
     try {
@@ -166,6 +247,42 @@ export const FileExplorerPane = memo(function FileExplorerPane({
     return out;
   }, [deferredFilter, expanded, treeMap]);
 
+  // Keyboard flow: Up/Down walks through visible files, Escape closes active file
+  useEffect(() => {
+    if (!isActiveTab) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === 'Escape' && selectedFile) {
+        e.preventDefault();
+        handleCloseFile();
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const filesOnly = visibleRows.filter((r) => !r.entry.isDir);
+        if (filesOnly.length === 0) return;
+        e.preventDefault();
+        const curIdx = selectedFile ? filesOnly.findIndex((r) => r.entry.relPath === selectedFile) : -1;
+        const nextIdx =
+          e.key === 'ArrowDown'
+            ? curIdx < 0
+              ? 0
+              : Math.min(filesOnly.length - 1, curIdx + 1)
+            : curIdx <= 0
+              ? 0
+              : curIdx - 1;
+        const target = filesOnly[nextIdx];
+        if (target && target.entry.relPath !== selectedFile) {
+          void handleOpenFile(target.entry.relPath);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleCloseFile, handleOpenFile, isActiveTab, selectedFile, visibleRows]);
+
   const isHtmlFile =
     (selectedFile && (selectedFile.toLowerCase().endsWith('.html') || selectedFile.toLowerCase().endsWith('.htm'))) ||
     fileContent?.ext === '.html' ||
@@ -176,112 +293,142 @@ export const FileExplorerPane = memo(function FileExplorerPane({
     return buildLocalPreviewUrl(projectRoot, selectedFile);
   }, [isHtmlFile, projectRoot, selectedFile]);
 
+  const rootKey = normCacheRoot(projectRoot);
+
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default shadow-card">
-      {/* Left Master Column: Collapsible File Tree */}
-      {!treeCollapsed && (
-        <div className="flex h-full w-[236px] shrink-0 flex-col border-r border-separator-border bg-background-secondary-default/30 lg:w-[260px]">
-          <div className="flex items-center gap-1.5 border-b border-separator-border p-2.5">
-            <SearchField
-              aria-label="筛选项目文件"
-              placeholder="筛选文件…"
-              size="small"
-              shape="pill"
-              value={fileFilter}
-              onChange={setFileFilter}
-              className="min-w-0 flex-1"
-            />
-            <Button
-              variant="ghost"
-              size="small"
-              iconOnly
-              leadingIcon={RiRefreshLine}
-              aria-label="刷新文件树"
-              title="刷新目录"
-              onClick={() => void loadDir('')}
-            />
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-            {!projectRoot ? (
-              <div className="px-3 py-10 text-center text-[12px] text-text-secondary">请先选择项目目录</div>
-            ) : loadingTree ? (
-              <div className="flex flex-col gap-1.5 p-2">
-                {[0, 1, 2, 3, 4, 5].map((i) => (
-                  <div key={i} className="skeleton-bar h-7 w-full" />
-                ))}
-              </div>
-            ) : visibleRows.length === 0 ? (
-              <div className="px-3 py-10 text-center text-[12px] text-text-secondary">没有匹配的文件</div>
-            ) : (
-              <div className="flex flex-col gap-0.5">
-                {visibleRows.map(({ entry, depth }) => {
-                  const isSelected = !entry.isDir && selectedFile === entry.relPath;
-                  const isHtml = entry.ext === '.html' || entry.ext === '.htm';
-                  const isImg = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'].includes(entry.ext);
-                  const isCode = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cs', '.py', '.json', '.css', '.ps1'].includes(entry.ext);
-                  const FileIcon = entry.isDir
-                    ? RiFolder3Line
-                    : isHtml
-                      ? RiGlobalLine
-                      : isImg
-                        ? RiImageLine
-                        : isCode
-                          ? RiCodeSSlashLine
-                          : RiFile3Line;
-
-                  return (
-                    <button
-                      key={entry.relPath}
-                      type="button"
-                      onClick={() => (entry.isDir ? handleToggleDir(entry.relPath) : void handleOpenFile(entry.relPath))}
-                      style={{ paddingLeft: `${8 + depth * 13}px` }}
-                      className={cx(
-                        'group flex h-8 w-full items-center justify-between gap-2 rounded-lg pr-2 text-left text-[12px] transition',
-                        isSelected
-                          ? 'nav-item-active font-semibold'
-                          : 'text-text-secondary hover:bg-background-tertiary-default/70 hover:text-text-primary'
-                      )}
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {entry.isDir ? (
-                          expanded[entry.relPath] ? (
-                            <RiArrowDownSLine className="size-3.5 shrink-0 opacity-70" />
-                          ) : (
-                            <RiArrowRightSLine className="size-3.5 shrink-0 opacity-70" />
-                          )
-                        ) : (
-                          <span className="w-3.5 shrink-0" />
-                        )}
-                        <FileIcon
-                          className={cx(
-                            'size-3.5 shrink-0',
-                            entry.isDir || isSelected
-                              ? 'text-text-primary'
-                              : isHtml
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-foreground-icon-secondary group-hover:text-text-primary'
-                          )}
-                        />
-                        <span className="truncate font-mono" title={entry.relPath}>
-                          {entry.name}
-                        </span>
-                      </span>
-                      {!entry.isDir && (
-                        <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-60">
-                          {formatBytes(entry.size)}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+      {/* Left Master Column: Smooth GPU-Transition Collapsible File Tree */}
+      <div
+        className={cx(
+          'flex h-full shrink-0 flex-col overflow-hidden bg-background-secondary-default/30 transition-[width,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]',
+          treeCollapsed
+            ? 'pointer-events-none w-0 border-r-0 opacity-0'
+            : 'w-[236px] border-r border-separator-border opacity-100 lg:w-[260px]'
+        )}
+      >
+        <div className="flex items-center gap-1.5 border-b border-separator-border p-2.5">
+          <SearchField
+            aria-label="筛选项目文件"
+            placeholder="筛选文件…"
+            size="small"
+            shape="pill"
+            value={fileFilter}
+            onChange={setFileFilter}
+            className="min-w-0 flex-1"
+          />
+          <Button
+            variant="ghost"
+            size="small"
+            iconOnly
+            leadingIcon={RiRefreshLine}
+            aria-label="刷新文件树"
+            title="刷新目录"
+            onClick={() => {
+              invalidateProjectCaches(projectRoot);
+              void loadDir('', true);
+            }}
+          />
         </div>
-      )}
 
-      {/* Right Detail Column: In-Place Reader & Live HTML Preview */}
+        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+          {!projectRoot ? (
+            <div className="px-3 py-10 text-center text-[12px] text-text-secondary">请先选择项目目录</div>
+          ) : loadingTree ? (
+            <div className="flex flex-col gap-1.5 p-2">
+              {[0, 1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="skeleton-bar h-7 w-full" />
+              ))}
+            </div>
+          ) : visibleRows.length === 0 ? (
+            <div className="px-3 py-10 text-center text-[12px] text-text-secondary">没有匹配的文件</div>
+          ) : (
+            <div className="flex flex-col gap-0.5">
+              {visibleRows.map(({ entry, depth }) => {
+                const isSelected = !entry.isDir && selectedFile === entry.relPath;
+                const isHtml = entry.ext === '.html' || entry.ext === '.htm';
+                const isImg = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'].includes(entry.ext);
+                const isCode = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cs', '.py', '.json', '.css', '.ps1'].includes(entry.ext);
+                const FileIcon = entry.isDir
+                  ? RiFolder3Line
+                  : isHtml
+                    ? RiGlobalLine
+                    : isImg
+                      ? RiImageLine
+                      : isCode
+                        ? RiCodeSSlashLine
+                        : RiFile3Line;
+                const prefetchKey = `${rootKey}::${entry.relPath}`;
+
+                return (
+                  <button
+                    key={entry.relPath}
+                    type="button"
+                    onMouseEnter={() => {
+                      if (!projectRoot) return;
+                      if (entry.isDir) {
+                        if (!dirListCache.get(prefetchKey)) {
+                          schedulePrefetch(`dir:${prefetchKey}`, async () => {
+                            const res = await listProjectFiles(projectRoot, entry.relPath);
+                            if (res.ok) dirListCache.set(prefetchKey, res.entries);
+                          });
+                        }
+                      } else if (!fileContentCache.get(prefetchKey)) {
+                        schedulePrefetch(`file:${prefetchKey}`, async () => {
+                          const res = await readProjectFile(projectRoot, entry.relPath);
+                          fileContentCache.set(prefetchKey, res);
+                        });
+                      }
+                    }}
+                    onMouseLeave={() => {
+                      cancelPrefetch(`${entry.isDir ? 'dir' : 'file'}:${prefetchKey}`);
+                    }}
+                    onClick={() => (entry.isDir ? handleToggleDir(entry.relPath) : void handleOpenFile(entry.relPath))}
+                    style={{ paddingLeft: `${8 + depth * 13}px` }}
+                    className={cx(
+                      'group flex h-8 w-full items-center justify-between gap-2 rounded-lg pr-2 text-left text-[12px] transition',
+                      isSelected
+                        ? 'nav-item-active font-semibold'
+                        : 'text-text-secondary hover:bg-background-tertiary-default/70 hover:text-text-primary'
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {entry.isDir ? (
+                        expanded[entry.relPath] ? (
+                          <RiArrowDownSLine className="size-3.5 shrink-0 opacity-70" />
+                        ) : (
+                          <RiArrowRightSLine className="size-3.5 shrink-0 opacity-70" />
+                        )
+                      ) : (
+                        <span className="w-3.5 shrink-0" />
+                      )}
+                      <FileIcon
+                        className={cx(
+                          'size-3.5 shrink-0',
+                          entry.isDir || isSelected
+                            ? 'text-text-primary'
+                            : isHtml
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-foreground-icon-secondary group-hover:text-text-primary'
+                        )}
+                      />
+                      <span className="truncate font-mono" title={entry.relPath}>
+                        {entry.name}
+                      </span>
+                    </span>
+                    {!entry.isDir && (
+                      <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-60">
+                        {formatBytes(entry.size)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Right Detail Column: In-Place Reader, Virtualized Code & Live HTML Preview */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {selectedFile ? (
           <>
@@ -307,7 +454,6 @@ export const FileExplorerPane = memo(function FileExplorerPane({
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                {/* In-Place HTML Mode Switcher: Preview | Code | Side-by-Side (No Tab Jump!) */}
                 {isHtmlFile && (
                   <>
                     <div className="flex items-center gap-0.5 rounded-lg border border-separator-border bg-background-primary-default/80 p-0.5">
@@ -428,13 +574,12 @@ export const FileExplorerPane = memo(function FileExplorerPane({
                   iconOnly
                   leadingIcon={RiCloseLine}
                   aria-label="关闭当前文件"
-                  title="关闭当前文件"
+                  title="关闭当前文件 (Esc)"
                   onClick={handleCloseFile}
                 />
               </div>
             </div>
 
-            {/* Content Area: In-Place HTML Preview / Source / Side-by-Side, or Code / Image */}
             {isHtmlFile && htmlMode === 'preview' ? (
               <div
                 className={cx(
@@ -462,16 +607,14 @@ export const FileExplorerPane = memo(function FileExplorerPane({
               </div>
             ) : isHtmlFile && htmlMode === 'split' ? (
               <div className="flex min-h-0 flex-1 overflow-hidden">
-                <div className="min-h-0 min-w-0 flex-1 overflow-auto border-r border-separator-border p-3">
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-r border-separator-border p-3">
                   {loadingFile ? (
                     <div className="flex h-40 items-center justify-center gap-2 text-[12.5px] text-text-secondary">
                       <Spinner size="sm" />
                       <span>读取源码中…</span>
                     </div>
                   ) : (
-                    <pre className="overflow-x-auto rounded-xl border border-separator-border bg-background-secondary-default/40 p-3.5 font-mono text-[11.5px] leading-[1.6] text-text-primary">
-                      {fileContent?.content || ''}
-                    </pre>
+                    <VirtualCodeView content={fileContent?.content || ''} compact />
                   )}
                 </div>
                 <div
@@ -500,14 +643,14 @@ export const FileExplorerPane = memo(function FileExplorerPane({
                 </div>
               </div>
             ) : (
-              <div className="min-h-0 flex-1 overflow-auto p-4">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3.5">
                 {loadingFile ? (
                   <div className="flex h-48 items-center justify-center gap-2 text-[12.5px] text-text-secondary">
                     <Spinner size="sm" />
                     <span>读取文件中…</span>
                   </div>
                 ) : fileContent?.kind === 'image' && fileContent.dataUrl ? (
-                  <div className="flex h-full flex-col items-center justify-center gap-3">
+                  <div className="flex h-full flex-col items-center justify-center gap-3 overflow-auto">
                     <img
                       src={fileContent.dataUrl}
                       alt={selectedFile}
@@ -516,9 +659,7 @@ export const FileExplorerPane = memo(function FileExplorerPane({
                     <span className="font-mono text-[11.5px] text-text-secondary">{formatBytes(fileContent.size)}</span>
                   </div>
                 ) : fileContent?.kind === 'text' ? (
-                  <pre className="overflow-x-auto rounded-xl border border-separator-border bg-background-secondary-default/40 p-4 font-mono text-[12px] leading-[1.65] text-text-primary">
-                    {fileContent.content}
-                  </pre>
+                  <VirtualCodeView content={fileContent.content || ''} />
                 ) : (
                   <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-[13px] text-text-secondary">
                     <span>{fileContent?.message || '暂不支持内置预览此文件类型。'}</span>
@@ -543,7 +684,8 @@ export const FileExplorerPane = memo(function FileExplorerPane({
             <div className="font-medium text-text-primary">选择左侧任意文件即可就地查看与预览</div>
             <p className="max-w-sm text-[12px] leading-relaxed">
               点击 <code className="font-mono">.html</code> 文件直接在此处渲染实时网页，支持{' '}
-              <strong className="font-medium text-text-primary">预览 / 源码 / 对照</strong> 瞬切与一键关闭，无需跳离文件树。
+              <strong className="font-medium text-text-primary">预览 / 源码 / 对照</strong> 瞬切、<code className="font-mono">↑/↓</code> 键盘翻阅与{' '}
+              <code className="font-mono">Esc</code> 一键关闭。
             </p>
             {projectRoot && (
               <div className="mt-1 flex items-center gap-2">

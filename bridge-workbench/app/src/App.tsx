@@ -76,6 +76,13 @@ import { DiffViewer } from '@/components/workbench/DiffViewer';
 import { FileExplorerPane } from '@/components/workbench/FileExplorerPane';
 import { buildLocalPreviewUrl, PreviewPane } from '@/components/workbench/PreviewPane';
 import { type SettingsTab, SettingsView } from '@/components/workbench/SettingsView';
+import {
+  cancelPrefetch,
+  diffTextCache,
+  invalidateProjectCaches,
+  normCacheRoot,
+  schedulePrefetch,
+} from '@/utils/cache';
 import { cx } from '@/utils/cx';
 
 type AppView = 'project' | 'settings';
@@ -367,12 +374,21 @@ export default function App() {
   const loadFileDiff = useCallback(
     async (root: string, file: GitChangedFile, commitHash?: string) => {
       setSelectedDiffFile(file);
+      const cacheKey = `${normCacheRoot(root)}::${commitHash || 'working'}::${file.path}`;
+      const hit = diffTextCache.get(cacheKey);
+      if (hit !== undefined) {
+        setDiffText(hit);
+        setLoadingDiff(false);
+        return;
+      }
       setLoadingDiff(true);
       try {
         const res = commitHash
           ? await getGitCommitFileDiff(root, commitHash, file.path)
           : await getGitDiff(root, file.path, file.untracked);
-        setDiffText(res.diff || '');
+        const text = res.diff || '';
+        diffTextCache.set(cacheKey, text);
+        setDiffText(text);
       } catch (err) {
         setDiffText('');
         showMsg('读取文件差异失败：' + (err as Error).message, true);
@@ -537,6 +553,7 @@ export default function App() {
     // Real-time FileSystemWatcher push from C# host (instant refresh with 0 idle git.exe polling)
     const unsubscribeFs = subscribeDesktopFsChanged((changedRoot) => {
       if (normPath(changedRoot) === normPath(activeProject) && !document.hidden && appView === 'project') {
+        invalidateProjectCaches(activeProject);
         void loadProjectGit(activeProject, false);
       }
     });
@@ -576,9 +593,39 @@ export default function App() {
     }
   }, [activeProject, gitSummary, loadCommitFiles, loadFileDiff, reviewSource, selectedCommit, selectedDiffFile]);
 
-  // Global keyboard shortcuts (Linear / Raycast velocity)
+  // Global keyboard shortcuts + Review Up/Down + Escape split dismiss
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const inEditable = tag === 'INPUT' || tag === 'TEXTAREA' || Boolean((e.target as HTMLElement | null)?.isContentEditable);
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (inEditable || paletteOpen) return;
+        if (e.key === 'Escape' && splitPreview) {
+          e.preventDefault();
+          setSplitPreview(false);
+          return;
+        }
+        if (appView === 'project' && stageTab === 'review' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+          const list = reviewSource === 'commits' ? commitFiles : (gitSummary?.files || []);
+          if (list.length === 0 || !activeProject) return;
+          e.preventDefault();
+          const curIdx = selectedDiffFile ? list.findIndex((f) => f.path === selectedDiffFile.path) : -1;
+          const nextIdx =
+            e.key === 'ArrowDown'
+              ? curIdx < 0
+                ? 0
+                : Math.min(list.length - 1, curIdx + 1)
+              : curIdx <= 0
+                ? 0
+                : curIdx - 1;
+          const target = list[nextIdx];
+          if (target && target.path !== selectedDiffFile?.path) {
+            void loadFileDiff(activeProject, target, reviewSource === 'commits' ? selectedCommit?.hash : undefined);
+          }
+        }
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === 'k') {
@@ -606,7 +653,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectStageTab, toggleSplitPreview]);
+  }, [activeProject, appView, commitFiles, gitSummary, loadFileDiff, paletteOpen, reviewSource, selectStageTab, selectedCommit, selectedDiffFile, splitPreview, stageTab, toggleSplitPreview]);
 
   const projectList = useMemo(() => {
     const primary = status?.settings?.workspace?.trim() || '';
@@ -1044,6 +1091,16 @@ export default function App() {
                     <button
                       type="button"
                       title={proj.isLocked ? `${proj.path}\n当前服务运行在此工作区` : `${proj.path}\n点击浏览项目`}
+                      onMouseEnter={() => {
+                        const k = normPath(proj.path);
+                        if (!gitCacheRef.current[k]) {
+                          schedulePrefetch(`proj:${k}`, async () => {
+                            const res = await getGitSummary(proj.path, false);
+                            gitCacheRef.current[k] = res;
+                          });
+                        }
+                      }}
+                      onMouseLeave={() => cancelPrefetch(`proj:${normPath(proj.path)}`)}
                       onClick={() => selectProject(proj.path)}
                       className="flex h-9 min-w-0 flex-1 items-center justify-between gap-2 px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                     >
@@ -1488,6 +1545,16 @@ export default function App() {
                                         key={file.path}
                                         type="button"
                                         title={file.path}
+                                        onMouseEnter={() => {
+                                          const dk = `${normCacheRoot(activeProject)}::working::${file.path}`;
+                                          if (diffTextCache.get(dk) === undefined) {
+                                            schedulePrefetch(`diff:${dk}`, async () => {
+                                              const res = await getGitDiff(activeProject, file.path, file.untracked);
+                                              diffTextCache.set(dk, res.diff || '');
+                                            });
+                                          }
+                                        }}
+                                        onMouseLeave={() => cancelPrefetch(`diff:${normCacheRoot(activeProject)}::working::${file.path}`)}
                                         onClick={() => void loadFileDiff(activeProject, file)}
                                         className={cx(
                                           'flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition',
@@ -1680,6 +1747,7 @@ export default function App() {
                 >
                   <FileExplorerPane
                     projectRoot={activeProject}
+                    isActiveTab={appView === 'project' && stageTab === 'files'}
                     autoCollapseTree={showPreviewSplit}
                     isDragging={isDraggingSplit}
                     onPreviewHtml={openHtmlInPreview}
