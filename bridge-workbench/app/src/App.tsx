@@ -4,6 +4,7 @@ import {
   RiArrowLeftLine,
   RiCheckLine,
   RiCloseLine,
+  RiCommandLine,
   RiDeleteBinLine,
   RiErrorWarningLine,
   RiExternalLinkLine,
@@ -15,7 +16,7 @@ import {
   RiGitCommitLine,
   RiGlobalLine,
   RiHistoryLine,
-  RiLayoutRight2Line,
+  RiLayoutColumnLine,
   RiLinkM,
   RiMore2Fill,
   RiPauseCircleLine,
@@ -65,19 +66,26 @@ import {
 } from '@/components/base/modal/modal';
 import { SearchField } from '@/components/base/search-field/search-field';
 import { PillTab, PillTabList } from '@/components/base/tabs/pill-tab';
+import { CommandPalette, type PaletteAction } from '@/components/workbench/CommandPalette';
 import { DiffViewer } from '@/components/workbench/DiffViewer';
-import { buildLocalPreviewUrl, type InspectorTab, RightInspector } from '@/components/workbench/RightInspector';
+import { FileExplorerPane } from '@/components/workbench/FileExplorerPane';
+import { buildLocalPreviewUrl, PreviewPane } from '@/components/workbench/PreviewPane';
 import { type SettingsTab, SettingsView } from '@/components/workbench/SettingsView';
 import { cx } from '@/utils/cx';
 
 type AppView = 'project' | 'settings';
-type CenterTab = 'diff' | 'activity' | 'snapshots';
-type AuditFilter = 'all' | 'ok' | 'err';
+type StageTab = 'review' | 'files' | 'preview' | 'activity';
+type ActivityFilter = 'all' | 'ok' | 'err' | 'snapshots';
 
 interface ToastItem {
   id: number;
   text: string;
   isErr: boolean;
+}
+
+interface ProjectPreviewState {
+  url: string;
+  localDoc: { title: string; url: string } | null;
 }
 
 const TOOL_HUMAN_LABELS: Record<string, string> = {
@@ -97,22 +105,22 @@ const TOOL_HUMAN_LABELS: Record<string, string> = {
   project_context: '读取项目上下文',
   project_create: '创建项目',
   project_register: '注册项目',
-  run_batch: '批量读取',
-  run_steps: '批量读取',
-  win_Screenshot: '屏幕截图',
-  win_Snapshot: '桌面快照',
-  win_Click: '桌面点击',
-  win_Type: '桌面输入',
+  'console.settings.save': '更新工作区设置',
+  'console.pause.set': '切换紧急暂停',
+  'console.rollback': '回滚文件快照',
 };
 
-const humanToolLabel = (tool: string) => TOOL_HUMAN_LABELS[tool] || tool;
-const normPath = (p: string) => (p || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+function humanToolLabel(tool: string) {
+  return TOOL_HUMAN_LABELS[tool] || tool;
+}
 
-function folderBasename(p: string) {
-  if (!p) return '未设置工作区';
-  const cleaned = p.replace(/[\\/]+$/, '');
-  const parts = cleaned.split(/[\\/]/);
-  return parts[parts.length - 1] || cleaned;
+function formatUptime(sec?: number) {
+  const s = Math.max(0, Number(sec) || 0);
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  return `${h} 小时 ${m % 60} 分`;
 }
 
 function formatBytes(bytes: number) {
@@ -121,23 +129,22 @@ function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatUptime(sec: number) {
-  const s = Math.max(0, Math.floor(sec));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ${m % 60}m`;
-  return `${Math.floor(h / 24)}d ${h % 24}h`;
+function folderBasename(p: string) {
+  const clean = (p || '').replace(/[\\/]+$/, '');
+  if (!clean) return '未选择项目';
+  const parts = clean.split(/[\\/]/);
+  return parts[parts.length - 1] || clean;
 }
 
-// Strip volatile uptimeSec so unchanged 5s polls trigger ZERO App re-renders!
+function normPath(p: string) {
+  return (p || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+}
+
 function stableStatusSignature(data: BridgeStatus) {
   const { uptimeSec: _ignored, ...rest } = data;
   return JSON.stringify(rest);
 }
 
-// Isolated micro-component for ticking uptime without ever re-rendering App
 const LiveUptime = memo(function LiveUptime({
   baseSec,
   syncedAt,
@@ -153,16 +160,15 @@ const LiveUptime = memo(function LiveUptime({
     return () => window.clearInterval(t);
   }, []);
   const elapsed = baseSec + Math.max(0, Math.floor((now - syncedAt) / 1000));
-  return <>Gemini + GPT · 已运行 {formatUptime(elapsed)}</>;
+  return <>已运行 {formatUptime(elapsed)}</>;
 });
 
 export default function App() {
   const [appView, setAppView] = useState<AppView>('project');
-  const [centerTab, setCenterTab] = useState<CenterTab>('diff');
+  const [stageTab, setStageTab] = useState<StageTab>('review');
+  const [splitPreview, setSplitPreview] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('connect');
-  const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('files');
-  const [previewHtmlDoc, setPreviewHtmlDoc] = useState<{ title: string; url: string } | null>(null);
 
   const [status, setStatus] = useState<BridgeStatus | null>(null);
   const [uptimeAnchor, setUptimeAnchor] = useState<{ baseSec: number; syncedAt: number }>({
@@ -175,7 +181,7 @@ export default function App() {
   const [desktopEnv, setDesktopEnv] = useState<DesktopEnvironment | null>(null);
   const [liveRoute, setLiveRoute] = useState<string>('正在检测公网路由…');
 
-  // Decoupled local project registry + inspected project
+  // Multi-project registry & per-project workspace memory
   const [projectRegistry, setProjectRegistry] = useState<string[]>([]);
   const registryLoadedRef = useRef(false);
   const [activeProject, setActiveProject] = useState<string>('');
@@ -185,6 +191,18 @@ export default function App() {
   const [diffText, setDiffText] = useState('');
   const [loadingDiff, setLoadingDiff] = useState(false);
 
+  // Per-project preview state (Keep-Alive across tab switches & remembered per project)
+  const [previewState, setPreviewState] = useState<ProjectPreviewState>({ url: '', localDoc: null });
+  const projectTabCacheRef = useRef<Record<string, StageTab>>({});
+  const projectPreviewCacheRef = useRef<Record<string, ProjectPreviewState>>({});
+  const gitCacheRef = useRef<Record<string, GitSummaryResult>>({});
+  const gitReqSeqRef = useRef(0);
+
+  // Activity filter
+  const [auditQuery, setAuditQuery] = useState('');
+  const deferredAuditQuery = useDeferredValue(auditQuery);
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
+
   // Busy flags & modals
   const [switchingWorkspace, setSwitchingWorkspace] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
@@ -193,13 +211,7 @@ export default function App() {
   const [shutdownModalOpen, setShutdownModalOpen] = useState(false);
   const [busySwitchTarget, setBusySwitchTarget] = useState<string | null>(null);
 
-  // Activity filter with useDeferredValue for 120fps typing
-  const [auditQuery, setAuditQuery] = useState('');
-  const deferredAuditQuery = useDeferredValue(auditQuery);
-  const [auditFilter, setAuditFilter] = useState<AuditFilter>('all');
-  const auditSearchWrapRef = useRef<HTMLDivElement | null>(null);
-
-  // Floating Toasts & copy feedback
+  // Toasts & copy feedback
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
   const dismissToast = useCallback((id: number) => {
@@ -233,13 +245,10 @@ export default function App() {
     [showMsg]
   );
 
-  // Incremental signatures (zero wasted renders)
   const lastStatusSigRef = useRef('');
   const lastAuditSigRef = useRef('');
   const lastRouteRef = useRef('');
   const lastGitSigRef = useRef('');
-  const gitCacheRef = useRef<Record<string, GitSummaryResult>>({});
-  const gitReqSeqRef = useRef(0);
 
   const loadStatus = useCallback(async (force = false) => {
     try {
@@ -272,7 +281,7 @@ export default function App() {
         setAuditEntries(data.entries);
       }
     } catch {
-      // keep prior entries
+      // keep prior
     }
   }, []);
 
@@ -350,7 +359,50 @@ export default function App() {
     [showMsg]
   );
 
-  // Initial load + polling + theme sync
+  // Switch active stage tab and persist per project
+  const selectStageTab = useCallback(
+    (tab: StageTab) => {
+      setStageTab(tab);
+      if (activeProject) projectTabCacheRef.current[normPath(activeProject)] = tab;
+      if (tab === 'activity') void loadSnapshots();
+    },
+    [activeProject, loadSnapshots]
+  );
+
+  // Switch inspected project with instant 0ms state restoration
+  const selectProject = useCallback((projectPath: string) => {
+    const key = normPath(projectPath);
+    setActiveProject(projectPath);
+    setAppView('project');
+    setStageTab(projectTabCacheRef.current[key] || 'review');
+    setPreviewState(projectPreviewCacheRef.current[key] || { url: '', localDoc: null });
+  }, []);
+
+  // Update preview state and remember per project
+  const updatePreviewState = useCallback(
+    (updater: (prev: ProjectPreviewState) => ProjectPreviewState) => {
+      setPreviewState((prev) => {
+        const next = updater(prev);
+        if (activeProject) projectPreviewCacheRef.current[normPath(activeProject)] = next;
+        return next;
+      });
+    },
+    [activeProject]
+  );
+
+  const openHtmlInPreview = useCallback(
+    (relPath: string) => {
+      if (!activeProject) return;
+      updatePreviewState((prev) => ({
+        ...prev,
+        localDoc: { title: relPath, url: buildLocalPreviewUrl(activeProject, relPath) },
+      }));
+      selectStageTab('preview');
+    },
+    [activeProject, selectStageTab, updatePreviewState]
+  );
+
+  // Initial load + background timers + native Windows 11 theme sync
   useEffect(() => {
     void loadStatus(true);
     void loadAudit(true);
@@ -401,7 +453,7 @@ export default function App() {
     };
   }, [loadAudit, loadEnvironment, loadRoute, loadSnapshots, loadStatus]);
 
-  // Seed registry from existing workspace/extraDirectories once
+  // Seed registry once from active workspace
   useEffect(() => {
     if (!status?.ok || !registryLoadedRef.current) return;
     const seeds = [
@@ -419,7 +471,7 @@ export default function App() {
     });
   }, [status]);
 
-  // Refresh Git summary for active project (instant 0ms restore from cache, silent background refresh)
+  // Instant cached Git restore + silent background refresh on project switch
   useEffect(() => {
     if (!activeProject) return;
     const cached = gitCacheRef.current[normPath(activeProject)] ?? null;
@@ -434,7 +486,7 @@ export default function App() {
     return () => window.clearInterval(gitTimer);
   }, [activeProject, appView, loadProjectGit]);
 
-  // Auto-select first changed file
+  // Auto-select first changed file in Review stage
   useEffect(() => {
     if (!activeProject || !gitSummary?.files?.length) {
       if (selectedDiffFile && !gitSummary?.files?.length) {
@@ -449,40 +501,41 @@ export default function App() {
     if (!stillExists) void loadFileDiff(activeProject, gitSummary.files[0]);
   }, [activeProject, gitSummary, loadFileDiff, selectedDiffFile]);
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (Linear / Raycast velocity)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
-      if (k === '1') {
+      if (k === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (k === '\\') {
+        e.preventDefault();
+        setSplitPreview((v) => !v);
+      } else if (k === '1') {
         e.preventDefault();
         setAppView('project');
-        setCenterTab('diff');
+        selectStageTab('review');
       } else if (k === '2') {
         e.preventDefault();
         setAppView('project');
-        setCenterTab('activity');
+        selectStageTab('files');
       } else if (k === '3') {
         e.preventDefault();
         setAppView('project');
-        setCenterTab('snapshots');
-        void loadSnapshots();
+        selectStageTab('preview');
+      } else if (k === '4') {
+        e.preventDefault();
+        setAppView('project');
+        selectStageTab('activity');
       } else if (k === ',') {
         e.preventDefault();
         setAppView((v) => (v === 'settings' ? 'project' : 'settings'));
-      } else if (k === 'b') {
-        e.preventDefault();
-        setInspectorOpen((v) => !v);
-      } else if (k === 'k') {
-        e.preventDefault();
-        setAppView('project');
-        setCenterTab('activity');
-        window.setTimeout(() => auditSearchWrapRef.current?.querySelector('input')?.focus(), 40);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [loadSnapshots]);
+  }, [selectStageTab]);
 
   const projectList = useMemo(() => {
     const primary = status?.settings?.workspace?.trim() || '';
@@ -500,8 +553,8 @@ export default function App() {
   const filteredAudit = useMemo(() => {
     const q = deferredAuditQuery.trim().toLowerCase();
     return auditEntries.filter((e) => {
-      if (auditFilter === 'ok' && !e.ok) return false;
-      if (auditFilter === 'err' && e.ok) return false;
+      if (activityFilter === 'ok' && !e.ok) return false;
+      if (activityFilter === 'err' && e.ok) return false;
       if (!q) return true;
       return (
         String(e.tool || '').toLowerCase().includes(q) ||
@@ -510,7 +563,7 @@ export default function App() {
         String(e.reason || e.summary || '').toLowerCase().includes(q)
       );
     });
-  }, [auditEntries, auditFilter, deferredAuditQuery]);
+  }, [activityFilter, auditEntries, deferredAuditQuery]);
 
   const aiCallsCount = useMemo(
     () => auditEntries.filter((e) => !String(e.tool || '').startsWith('console.')).length,
@@ -591,8 +644,7 @@ export default function App() {
         : [...projectRegistry, picked];
       setProjectRegistry(nextReg);
       await saveProjectsRegistry(nextReg);
-      setActiveProject(picked);
-      setAppView('project');
+      selectProject(picked);
       showMsg(`已添加项目「${folderBasename(picked)}」`);
     } catch (err) {
       showMsg((err as Error).message, true);
@@ -608,7 +660,7 @@ export default function App() {
     setProjectRegistry(nextReg);
     await saveProjectsRegistry(nextReg);
     if (normPath(activeProject) === normPath(targetPath)) {
-      setActiveProject(status?.settings?.workspace || nextReg[0] || '');
+      selectProject(status?.settings?.workspace || nextReg[0] || '');
     }
     showMsg(`已从列表移除「${folderBasename(targetPath)}」（本地文件未删除）`);
   };
@@ -645,7 +697,7 @@ export default function App() {
   };
 
   const currentPaused = Boolean(status?.settings?.emergencyPaused);
-  const handleTogglePause = async () => {
+  const handleTogglePause = useCallback(async () => {
     const nextPaused = !currentPaused;
     setStatus((prev) => (prev ? { ...prev, settings: { ...prev.settings, emergencyPaused: nextPaused } } : prev));
     try {
@@ -656,7 +708,7 @@ export default function App() {
       setStatus((prev) => (prev ? { ...prev, settings: { ...prev.settings, emergencyPaused: !nextPaused } } : prev));
       showMsg('操作失败：' + (err as Error).message, true);
     }
-  };
+  }, [currentPaused, loadAudit, loadStatus, showMsg]);
 
   const handleRestartService = useCallback(async () => {
     setRestarting(true);
@@ -738,17 +790,83 @@ export default function App() {
     return { color: 'lime' as const, label: '运行中' };
   }, [currentPaused, loadingInitial, serviceDown, status, workspaceWarning]);
 
+  // Global Command Palette actions
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    const items: PaletteAction[] = [];
+    for (const p of projectList) {
+      items.push({
+        id: `proj-${p.path}`,
+        group: '项目',
+        label: p.name,
+        hint: p.isLocked ? '当前工作区' : '点击浏览',
+        active: p.isLocked,
+        onSelect: () => selectProject(p.path),
+      });
+    }
+    items.push(
+      { id: 'view-review', group: '视图', label: '切换到「变更审查」', hint: 'Ctrl+1', onSelect: () => { setAppView('project'); selectStageTab('review'); } },
+      { id: 'view-files', group: '视图', label: '切换到「项目文件」', hint: 'Ctrl+2', onSelect: () => { setAppView('project'); selectStageTab('files'); } },
+      { id: 'view-preview', group: '视图', label: '切换到「全宽预览」', hint: 'Ctrl+3', onSelect: () => { setAppView('project'); selectStageTab('preview'); } },
+      { id: 'view-activity', group: '视图', label: '切换到「动态与快照」', hint: 'Ctrl+4', onSelect: () => { setAppView('project'); selectStageTab('activity'); } },
+      { id: 'view-settings', group: '视图', label: '打开「设置与连接」', hint: 'Ctrl+,', onSelect: () => setAppView('settings') },
+      { id: 'act-split', group: '快捷操作', label: splitPreview ? '关闭右侧分屏预览' : '开启右侧 50/50 分屏预览', hint: 'Ctrl+\\', onSelect: () => setSplitPreview((v) => !v) }
+    );
+    if (activeProject && status?.ok && !isActiveWorkspace) {
+      items.push({
+        id: 'act-set-ws',
+        group: '快捷操作',
+        label: `将「${folderBasename(activeProject)}」设为当前工作区`,
+        onSelect: () => requestSwitchWorkspace(activeProject),
+      });
+    }
+    if (activeProject) {
+      items.push(
+        { id: 'act-folder', group: '快捷操作', label: '在资源管理器中打开当前项目', onSelect: () => void handleOpenPath(activeProject, 'reveal') },
+        { id: 'act-term', group: '快捷操作', label: '在当前项目打开系统终端', onSelect: () => void handleOpenPath(activeProject, 'terminal') }
+      );
+    }
+    if (hasHttps && status?.mcpUrl) {
+      items.push({
+        id: 'act-copy-mcp',
+        group: '快捷操作',
+        label: '复制 MCP 接入地址',
+        onSelect: () => void handleCopyText(status.mcpUrl || '', 'MCP 接入地址'),
+      });
+    }
+    items.push({
+      id: 'act-pause',
+      group: '快捷操作',
+      label: currentPaused ? '恢复本地桥运行' : '紧急暂停本地桥',
+      onSelect: () => void handleTogglePause(),
+    });
+    return items;
+  }, [
+    activeProject,
+    currentPaused,
+    handleCopyText,
+    handleOpenPath,
+    handleTogglePause,
+    hasHttps,
+    isActiveWorkspace,
+    projectList,
+    requestSwitchWorkspace,
+    selectProject,
+    selectStageTab,
+    splitPreview,
+    status,
+  ]);
+
+  const showPreviewFull = stageTab === 'preview';
+  const showPreviewSplit = splitPreview && stageTab !== 'preview';
+  const showPreviewAny = showPreviewFull || showPreviewSplit;
+
   return (
     <div className="flex h-screen w-full overflow-hidden bg-background-secondary-default text-text-primary">
       {/* LEFT SIDEBAR: PROJECTS + SETTINGS DOCK */}
-      <aside className="glass-sidebar flex h-full w-[232px] shrink-0 flex-col border-r border-separator-border lg:w-[244px]">
+      <aside className="glass-sidebar flex h-full w-[228px] shrink-0 flex-col border-r border-separator-border lg:w-[240px]">
         <div className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-separator-border px-3.5">
           <span className="flex min-w-0 items-center gap-2 truncate text-[13.5px] font-semibold tracking-tight text-text-primary">
-            <svg
-              viewBox="0 0 32 32"
-              className="size-[21px] shrink-0 rounded-[6px] shadow-xs"
-              aria-hidden="true"
-            >
+            <svg viewBox="0 0 32 32" className="size-[21px] shrink-0 rounded-[6px] shadow-xs" aria-hidden="true">
               <defs>
                 <linearGradient id="lb-mark-bg" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="#27272a" />
@@ -796,85 +914,82 @@ export default function App() {
           </div>
 
           <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto" aria-label="项目列表">
-          {loadingInitial ? (
-            <div className="flex flex-col gap-1.5 px-2 py-1">
-              <div className="skeleton-bar h-9 w-full rounded-xl" />
-              <div className="skeleton-bar h-9 w-full rounded-xl" />
-            </div>
-          ) : projectList.length === 0 ? (
-            <div className="mx-1 mt-1 rounded-xl border border-dashed border-separator-border px-3 py-4 text-center text-[12px] text-text-secondary">
-              暂未配置项目目录
-              <div className="mt-2">
-                <Button variant="secondary" size="xs" onClick={() => void handleAddProject()}>
-                  选择项目文件夹
-                </Button>
+            {loadingInitial ? (
+              <div className="flex flex-col gap-1.5 px-2 py-1">
+                <div className="skeleton-bar h-9 w-full rounded-xl" />
+                <div className="skeleton-bar h-9 w-full rounded-xl" />
               </div>
-            </div>
-          ) : (
-            projectList.map((proj) => {
-              const selected = appView === 'project' && normPath(activeProject) === normPath(proj.path);
-              return (
-                <div
-                  key={proj.path}
-                  className={cx(
-                    'group relative flex w-full items-center rounded-[10px] transition-all duration-150',
-                    selected
-                      ? 'nav-item-active font-medium'
-                      : 'text-text-secondary hover:bg-background-tertiary-default/80 hover:text-text-primary'
-                  )}
-                >
-                  <button
-                    type="button"
-                    title={proj.isLocked ? `${proj.path}\n当前服务运行在此工作区` : `${proj.path}\n点击浏览项目`}
-                    onClick={() => {
-                      setActiveProject(proj.path);
-                      setAppView('project');
-                    }}
-                    className="flex h-9 min-w-0 flex-1 items-center justify-between gap-2 px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+            ) : projectList.length === 0 ? (
+              <div className="mx-1 mt-1 rounded-xl border border-dashed border-separator-border px-3 py-4 text-center text-[12px] text-text-secondary">
+                暂未配置项目目录
+                <div className="mt-2">
+                  <Button variant="secondary" size="xs" onClick={() => void handleAddProject()}>
+                    选择项目文件夹
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              projectList.map((proj) => {
+                const selected = appView === 'project' && normPath(activeProject) === normPath(proj.path);
+                return (
+                  <div
+                    key={proj.path}
+                    className={cx(
+                      'group relative flex w-full items-center rounded-[10px] transition-colors duration-150',
+                      selected
+                        ? 'nav-item-active font-medium'
+                        : 'text-text-secondary hover:bg-background-tertiary-default/80 hover:text-text-primary'
+                    )}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <RiFolder3Line
-                        className={cx(
-                          'size-4 shrink-0',
-                          selected ? 'text-text-primary' : 'text-foreground-icon-secondary group-hover:text-text-primary'
-                        )}
-                      />
-                      <span className={cx('truncate text-[13px]', selected ? 'font-semibold text-text-primary' : 'font-medium')}>
-                        {proj.name}
-                      </span>
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1.5">
-                      {selected && changedCount > 0 && (
-                        <span className="rounded-full bg-text-primary/10 px-1.5 py-0.2 font-mono text-[10.5px] font-semibold tabular-nums text-text-primary">
-                          {changedCount}
-                        </span>
-                      )}
-                      {proj.isLocked && (
-                        <span className="relative flex size-2 shrink-0" title="当前服务运行在此工作区">
-                          <span className="status-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 dark:bg-emerald-400" />
-                          <span className="relative inline-flex size-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                  {!proj.isLocked && (
                     <button
                       type="button"
-                      title="从列表移除（不删除本地文件）"
-                      aria-label={`从列表移除 ${proj.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleRemoveProject(proj.path);
-                      }}
-                      className="mr-1.5 hidden size-5 shrink-0 items-center justify-center rounded-md text-text-secondary opacity-70 transition hover:bg-text-primary/10 hover:text-text-primary hover:opacity-100 group-hover:inline-flex"
+                      title={proj.isLocked ? `${proj.path}\n当前服务运行在此工作区` : `${proj.path}\n点击浏览项目`}
+                      onClick={() => selectProject(proj.path)}
+                      className="flex h-9 min-w-0 flex-1 items-center justify-between gap-2 px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                     >
-                      <RiCloseLine className="size-3.5" />
+                      <span className="flex min-w-0 items-center gap-2">
+                        <RiFolder3Line
+                          className={cx(
+                            'size-4 shrink-0',
+                            selected ? 'text-text-primary' : 'text-foreground-icon-secondary group-hover:text-text-primary'
+                          )}
+                        />
+                        <span className={cx('truncate text-[13px]', selected ? 'font-semibold text-text-primary' : 'font-medium')}>
+                          {proj.name}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {selected && changedCount > 0 && (
+                          <span className="rounded-full bg-text-primary/10 px-1.5 py-0.2 font-mono text-[10.5px] font-semibold tabular-nums text-text-primary">
+                            {changedCount}
+                          </span>
+                        )}
+                        {proj.isLocked && (
+                          <span className="relative flex size-2 shrink-0" title="当前服务运行在此工作区">
+                            <span className="status-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 dark:bg-emerald-400" />
+                            <span className="relative inline-flex size-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+                          </span>
+                        )}
+                      </span>
                     </button>
-                  )}
-                </div>
-              );
-            })
-          )}
+                    {!proj.isLocked && (
+                      <button
+                        type="button"
+                        title="从列表移除（不删除本地文件）"
+                        aria-label={`从列表移除 ${proj.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleRemoveProject(proj.path);
+                        }}
+                        className="mr-1.5 hidden size-5 shrink-0 items-center justify-center rounded-md text-text-secondary opacity-70 transition hover:bg-text-primary/10 hover:text-text-primary hover:opacity-100 group-hover:inline-flex"
+                      >
+                        <RiCloseLine className="size-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
           </nav>
 
           <div className="mt-2 flex flex-col gap-1 border-t border-separator-border pt-2">
@@ -898,7 +1013,7 @@ export default function App() {
               title="MCP 连接、安全权限与环境体检 (Ctrl+,)"
               onClick={() => setAppView((v) => (v === 'settings' ? 'project' : 'settings'))}
               className={cx(
-                'group flex h-9 w-full items-center justify-between rounded-[10px] px-2.5 text-[13px] transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
+                'group flex h-9 w-full items-center justify-between rounded-[10px] px-2.5 text-[13px] transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring',
                 appView === 'settings'
                   ? 'nav-item-active font-semibold'
                   : 'font-medium text-text-secondary hover:bg-background-tertiary-default/80 hover:text-text-primary'
@@ -923,11 +1038,7 @@ export default function App() {
             </button>
             <div className="flex items-center justify-between rounded-[10px] px-2.5 pt-1">
               <span className="truncate text-[11px] tabular-nums text-text-secondary" title={liveRoute}>
-                {status?.ok ? (
-                  <LiveUptime baseSec={uptimeAnchor.baseSec} syncedAt={uptimeAnchor.syncedAt} />
-                ) : (
-                  '外观主题'
-                )}
+                {status?.ok ? <LiveUptime baseSec={uptimeAnchor.baseSec} syncedAt={uptimeAnchor.syncedAt} /> : '外观主题'}
               </span>
               <ThemeToggle size="small" />
             </div>
@@ -935,23 +1046,62 @@ export default function App() {
         </div>
       </aside>
 
-      {/* CENTER + RIGHT SHELL */}
+      {/* UNIFIED STAGE SHELL */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="glass-header z-20 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-separator-border px-5">
+        <header className="glass-header z-20 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-separator-border px-4">
           {appView === 'project' ? (
-            <div className="flex min-w-0 items-center gap-2">
-              <h1 className="truncate text-[15px] font-semibold tracking-tight text-text-primary" title={activeProject}>
-                {folderBasename(activeProject)}
-              </h1>
-              {gitSummary?.isGit && gitSummary.branch && (
-                <span className="hidden max-w-[200px] shrink-0 items-center gap-1 truncate rounded-md border border-separator-border bg-background-primary-default px-2 py-0.5 font-mono text-[11px] text-text-secondary sm:inline-flex">
-                  <RiGitBranchLine className="size-3 shrink-0" />
-                  <span className="truncate">{gitSummary.branch}</span>
-                </span>
-              )}
-            </div>
+            <>
+              {/* Left: Project Identity */}
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <h1 className="truncate text-[14.5px] font-semibold tracking-tight text-text-primary" title={activeProject}>
+                  {folderBasename(activeProject)}
+                </h1>
+                {gitSummary?.isGit && gitSummary.branch && (
+                  <span className="hidden max-w-[160px] shrink-0 items-center gap-1 truncate rounded-md border border-separator-border bg-background-primary-default px-2 py-0.5 font-mono text-[11px] text-text-secondary lg:inline-flex">
+                    <RiGitBranchLine className="size-3 shrink-0" />
+                    <span className="truncate">{gitSummary.branch}</span>
+                  </span>
+                )}
+              </div>
+
+              {/* Center: Unified 4-Mode Stage Switcher */}
+              <div className="flex shrink-0 items-center gap-0.5 rounded-xl border border-separator-border/80 bg-background-primary-default/70 p-0.5">
+                {(
+                  [
+                    { id: 'review', label: '审查', icon: RiGitCommitLine, badge: changedCount },
+                    { id: 'files', label: '文件', icon: RiFolder3Line, badge: 0 },
+                    { id: 'preview', label: '预览', icon: RiGlobalLine, badge: 0 },
+                    { id: 'activity', label: '动态', icon: RiPulseLine, badge: aiCallsCount },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const active = stageTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => selectStageTab(tab.id)}
+                      className={cx(
+                        'flex h-7 items-center gap-1.5 rounded-[9px] px-2.5 text-[12px] transition-all duration-150',
+                        active
+                          ? 'nav-item-active font-semibold text-text-primary'
+                          : 'font-medium text-text-secondary hover:text-text-primary'
+                      )}
+                    >
+                      <Icon className="size-3.5 shrink-0" />
+                      <span>{tab.label}</span>
+                      {tab.badge > 0 && (
+                        <span className="rounded-full bg-text-primary/10 px-1.5 font-mono text-[10px] font-semibold tabular-nums text-text-primary">
+                          {tab.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
           ) : (
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <Button variant="ghost" size="small" leadingIcon={RiArrowLeftLine} onClick={() => setAppView('project')}>
                 返回项目
               </Button>
@@ -959,7 +1109,8 @@ export default function App() {
             </div>
           )}
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          {/* Right: Locked Zero-CLS Actions */}
+          <div className="flex shrink-0 items-center justify-end gap-1.5">
             {appView === 'project' && activeProject && status?.ok && !isActiveWorkspace && (
               <Button
                 variant="primary"
@@ -971,6 +1122,29 @@ export default function App() {
               </Button>
             )}
 
+            {appView === 'project' && (
+              <>
+                <Button
+                  variant={splitPreview ? 'secondary' : 'ghost'}
+                  size="small"
+                  iconOnly
+                  leadingIcon={RiLayoutColumnLine}
+                  aria-label="切换分屏预览"
+                  title={splitPreview ? '关闭右侧分屏预览 (Ctrl+\\)' : '右侧 50/50 分屏预览 (Ctrl+\\)'}
+                  onClick={() => setSplitPreview((v) => !v)}
+                />
+                <Button
+                  variant="ghost"
+                  size="small"
+                  iconOnly
+                  leadingIcon={RiCommandLine}
+                  aria-label="打开命令面板"
+                  title="全局命令面板 (Ctrl+K)"
+                  onClick={() => setPaletteOpen(true)}
+                />
+              </>
+            )}
+
             <Chip color={statusChip.color} variant="subtle">
               {statusChip.label}
             </Chip>
@@ -978,30 +1152,19 @@ export default function App() {
             <span className="mx-0.5 h-4 w-px bg-separator-border" aria-hidden="true" />
 
             {appView === 'project' && activeProject && (
-              <>
-                <Button
-                  variant="ghost"
-                  size="small"
-                  iconOnly
-                  leadingIcon={RiRefreshLine}
-                  aria-label="刷新项目变更"
-                  title="刷新变更与动态"
-                  onClick={() => {
-                    void loadProjectGit(activeProject, true);
-                    void loadAudit(true);
-                    void loadSnapshots();
-                  }}
-                />
-                <Button
-                  variant={inspectorOpen ? 'secondary' : 'ghost'}
-                  size="small"
-                  iconOnly
-                  leadingIcon={RiLayoutRight2Line}
-                  aria-label="切换右侧检查器"
-                  title="展开 / 收起右侧面板 (Ctrl+B)"
-                  onClick={() => setInspectorOpen((v) => !v)}
-                />
-              </>
+              <Button
+                variant="ghost"
+                size="small"
+                iconOnly
+                leadingIcon={RiRefreshLine}
+                aria-label="刷新项目变更"
+                title="刷新变更与动态"
+                onClick={() => {
+                  void loadProjectGit(activeProject, true);
+                  void loadAudit(true);
+                  void loadSnapshots();
+                }}
+              />
             )}
 
             {serviceDown || (!loadingInitial && !status?.ok) ? (
@@ -1013,7 +1176,7 @@ export default function App() {
                 variant={currentPaused ? 'primary' : 'secondary'}
                 size="small"
                 leadingIcon={currentPaused ? RiPlayCircleLine : RiPauseCircleLine}
-                onClick={handleTogglePause}
+                onClick={() => void handleTogglePause()}
                 disabled={loadingInitial}
               >
                 {currentPaused ? '恢复运行' : '紧急暂停'}
@@ -1063,368 +1226,340 @@ export default function App() {
         </header>
 
         {appView === 'project' ? (
-          <div className="flex min-h-0 flex-1 overflow-hidden">
-            <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-4">
-              <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
-                <PillTabList>
-                  <PillTab variant="gray" isSelected={centerTab === 'diff'} onSelect={() => setCenterTab('diff')}>
-                    <span className="flex items-center gap-1.5">
-                      <RiGitCommitLine className="size-3.5" />
-                      变更审查
-                      {changedCount > 0 && (
-                        <span className="rounded-full bg-text-primary/10 px-1.5 text-[10.5px] font-semibold tabular-nums">
-                          {changedCount}
-                        </span>
-                      )}
-                    </span>
-                  </PillTab>
-                  <PillTab variant="gray" isSelected={centerTab === 'activity'} onSelect={() => setCenterTab('activity')}>
-                    <span className="flex items-center gap-1.5">
-                      <RiPulseLine className="size-3.5" />
-                      动态摘要
-                      {aiCallsCount > 0 && (
-                        <span className="rounded-full bg-text-primary/10 px-1.5 text-[10.5px] font-semibold tabular-nums">
-                          {aiCallsCount}
-                        </span>
-                      )}
-                    </span>
-                  </PillTab>
-                  <PillTab
-                    variant="gray"
-                    isSelected={centerTab === 'snapshots'}
-                    onSelect={() => {
-                      setCenterTab('snapshots');
-                      void loadSnapshots();
-                    }}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <RiHistoryLine className="size-3.5" />
-                      快照回滚
-                      {snapshots.length > 0 && (
-                        <span className="rounded-full bg-text-primary/10 px-1.5 text-[10.5px] font-semibold tabular-nums">
-                          {snapshots.length}
-                        </span>
-                      )}
-                    </span>
-                  </PillTab>
-                </PillTabList>
+          <main className="flex min-h-0 flex-1 gap-3 overflow-hidden p-3.5">
+            {/* PRIMARY STAGE (Hidden only when Preview is full-stage) */}
+            {!showPreviewFull && (
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                {/* STAGE 1: REVIEW (Master-Detail Changed Files + DiffViewer) */}
+                {stageTab === 'review' && (
+                  <div key="review" className="animate-page-enter flex min-h-0 flex-1 gap-3 overflow-hidden">
+                    {loadingGit && !gitSummary ? (
+                      <div className="flex flex-1 flex-col gap-3 rounded-2xl border border-separator-border bg-background-primary-default p-5">
+                        <div className="skeleton-bar h-6 w-48" />
+                        <div className="skeleton-bar h-40 w-full" />
+                      </div>
+                    ) : gitSummary?.isGit && gitSummary.files.length > 0 ? (
+                      <>
+                        {/* Compact Vertical Changed Files List */}
+                        <div className="flex h-full w-[220px] shrink-0 flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default shadow-card lg:w-[248px]">
+                          <div className="flex shrink-0 items-center justify-between border-b border-separator-border px-3 py-2.5">
+                            <span className="text-[12px] font-semibold text-text-primary">
+                              改动文件 ({gitSummary.files.length})
+                            </span>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              iconOnly
+                              leadingIcon={RiFolderOpenLine}
+                              aria-label="打开项目文件夹"
+                              title="在资源管理器中打开"
+                              onClick={() => void handleOpenPath(activeProject, 'reveal')}
+                            />
+                          </div>
+                          <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+                            <div className="flex flex-col gap-0.5">
+                              {gitSummary.files.map((file) => {
+                                const active = selectedDiffFile?.path === file.path;
+                                const badge =
+                                  file.status === 'untracked' ? 'U' : file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M';
+                                return (
+                                  <button
+                                    key={file.path}
+                                    type="button"
+                                    title={file.path}
+                                    onClick={() => void loadFileDiff(activeProject, file)}
+                                    className={cx(
+                                      'flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition',
+                                      active
+                                        ? 'nav-item-active font-semibold text-text-primary'
+                                        : 'text-text-secondary hover:bg-background-tertiary-default/70 hover:text-text-primary'
+                                    )}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-1.5">
+                                      <span
+                                        className={cx(
+                                          'flex size-4 shrink-0 items-center justify-center rounded font-mono text-[10px] font-bold',
+                                          file.status === 'untracked' || file.status === 'added'
+                                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                            : file.status === 'deleted'
+                                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                        )}
+                                      >
+                                        {badge}
+                                      </span>
+                                      <span className="truncate font-mono">{file.path}</span>
+                                    </span>
+                                    {(file.added > 0 || file.deleted > 0) && (
+                                      <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-70">
+                                        {file.added > 0 ? `+${file.added}` : ''}
+                                        {file.deleted > 0 ? ` -${file.deleted}` : ''}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
 
-                {centerTab === 'activity' && (
-                  <div ref={auditSearchWrapRef}>
-                    <SearchField
-                      aria-label="搜索动态"
-                      placeholder="搜索操作或文件… (Ctrl+K)"
-                      size="small"
-                      shape="pill"
-                      value={auditQuery}
-                      onChange={setAuditQuery}
-                      className="w-52"
+                        {/* Spacious Diff Canvas */}
+                        {selectedDiffFile && (
+                          <div className="min-h-0 min-w-0 flex-1">
+                            <DiffViewer
+                              projectRoot={activeProject}
+                              filePath={selectedDiffFile.path}
+                              diff={diffText}
+                              added={selectedDiffFile.added}
+                              deleted={selectedDiffFile.deleted}
+                              untracked={selectedDiffFile.untracked}
+                              loading={loadingDiff}
+                              onCopyForAi={(prompt) => void handleCopyText(prompt, '文件改动上下文')}
+                              onOpenFile={(fullPath, mode) => void handleOpenPath(fullPath, mode)}
+                              onRevertFile={handleRevertFile}
+                              onPreviewHtml={openHtmlInPreview}
+                            />
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-separator-border bg-background-primary-default p-5 shadow-card">
+                          <div>
+                            <div className="text-[14.5px] font-semibold text-text-primary">
+                              {gitSummary?.isGit ? '当前工作树干净，没有未提交的代码改动' : '当前目录未初始化 Git（已为你列出最近更新的文件）'}
+                            </div>
+                            <p className="mt-1 text-[12.5px] text-text-secondary">
+                              当网页端 Gemini / ChatGPT 修改本机代码后，这里的变更文件与红绿 Diff 会自动浮现，支持一键审查、撤销与回传上下文。
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <Button variant="secondary" size="small" leadingIcon={RiFolderOpenLine} disabled={!activeProject} onClick={() => void handleOpenPath(activeProject, 'reveal')}>
+                              打开文件夹
+                            </Button>
+                            <Button variant="secondary" size="small" leadingIcon={RiTerminalBoxLine} disabled={!activeProject} onClick={() => void handleOpenPath(activeProject, 'terminal')}>
+                              打开终端
+                            </Button>
+                          </div>
+                        </div>
+
+                        <section className="rounded-2xl border border-separator-border bg-background-primary-default p-5 shadow-card">
+                          <div className="mb-3 flex items-center justify-between">
+                            <h2 className="text-[14px] font-semibold text-text-primary">最近更新的项目文件</h2>
+                            <span className="text-[11.5px] text-text-secondary">点击即可快速打开或预览</span>
+                          </div>
+                          {!gitSummary?.recentFiles?.length ? (
+                            <div className="rounded-xl border border-dashed border-separator-border py-10 text-center text-[12.5px] text-text-secondary">
+                              该目录下暂无文件
+                            </div>
+                          ) : (
+                            <div className="flex flex-col divide-y divide-separator-border/70">
+                              {gitSummary.recentFiles.map((f) => {
+                                const full = `${activeProject.replace(/[\\/]+$/, '')}\\${f.relPath.replace(/\//g, '\\')}`;
+                                const isHtml = /\.(html?|htm)$/i.test(f.relPath);
+                                return (
+                                  <div key={f.relPath} className="cv-card flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1">
+                                    <div className="flex min-w-0 items-center gap-2.5">
+                                      <RiFile3Line className="size-4 shrink-0 text-foreground-icon-secondary" />
+                                      <div className="min-w-0">
+                                        <div className="truncate font-mono text-[12.5px] font-medium text-text-primary" title={f.relPath}>
+                                          {f.relPath}
+                                        </div>
+                                        <div className="text-[11px] tabular-nums text-text-secondary">
+                                          {new Date(f.modifiedAt).toLocaleString()} · {formatBytes(f.size)}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      {isHtml && (
+                                        <Button variant="secondary" size="xs" leadingIcon={RiGlobalLine} onClick={() => openHtmlInPreview(f.relPath)}>
+                                          内置预览
+                                        </Button>
+                                      )}
+                                      <Button variant="ghost" size="xs" leadingIcon={RiExternalLinkLine} onClick={() => void handleOpenPath(full, 'default')}>
+                                        打开
+                                      </Button>
+                                      <Button variant="ghost" size="xs" iconOnly leadingIcon={RiFolderOpenLine} aria-label="定位" onClick={() => void handleOpenPath(full, 'reveal')} />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </section>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* STAGE 2: FULL-SIZE FILE EXPLORER */}
+                {stageTab === 'files' && (
+                  <div key="files" className="animate-page-enter flex min-h-0 flex-1 overflow-hidden">
+                    <FileExplorerPane
+                      projectRoot={activeProject}
+                      onPreviewHtml={openHtmlInPreview}
+                      onNotify={showMsg}
+                      onCopyText={(text, label) => void handleCopyText(text, label)}
                     />
                   </div>
                 )}
-              </div>
 
-              {centerTab === 'diff' && (
-                <div key="diff" className="animate-page-enter flex min-h-0 flex-1 flex-col gap-3">
-                  {loadingGit && !gitSummary ? (
-                    <div className="flex flex-1 flex-col gap-3 rounded-2xl border border-separator-border bg-background-primary-default p-5">
-                      <div className="skeleton-bar h-6 w-48" />
-                      <div className="skeleton-bar h-40 w-full" />
-                    </div>
-                  ) : gitSummary?.isGit && gitSummary.files.length > 0 ? (
-                    <div className="flex min-h-0 flex-1 flex-col gap-3">
-                      <div className="flex shrink-0 flex-wrap gap-1.5 rounded-2xl border border-separator-border bg-background-primary-default p-2.5 shadow-card">
-                        {gitSummary.files.map((file) => {
-                          const active = selectedDiffFile?.path === file.path;
-                          const badge =
-                            file.status === 'untracked' ? 'U' : file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M';
-                          return (
-                            <button
-                              key={file.path}
-                              type="button"
-                              title={file.path}
-                              onClick={() => void loadFileDiff(activeProject, file)}
-                              className={cx(
-                                'flex max-w-[260px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[12px] transition-all',
-                                active
-                                  ? 'border-text-primary bg-background-secondary-default font-semibold text-text-primary shadow-xs'
-                                  : 'border-transparent bg-background-secondary-default/40 text-text-secondary hover:border-separator-border hover:text-text-primary'
-                              )}
-                            >
-                              <span
-                                className={cx(
-                                  'flex size-4 shrink-0 items-center justify-center rounded font-mono text-[10px] font-bold',
-                                  file.status === 'untracked' || file.status === 'added'
-                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                                    : file.status === 'deleted'
-                                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
-                                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
-                                )}
-                              >
-                                {badge}
-                              </span>
-                              <span className="truncate font-mono">{file.path}</span>
-                              {(file.added > 0 || file.deleted > 0) && (
-                                <span className="shrink-0 font-mono text-[10.5px] tabular-nums opacity-75">
-                                  {file.added > 0 ? `+${file.added}` : ''}
-                                  {file.deleted > 0 ? ` -${file.deleted}` : ''}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
+                {/* STAGE 4: UNIFIED ACTIVITY + TERMINAL + SNAPSHOTS */}
+                {stageTab === 'activity' && (
+                  <div key="activity" className="animate-page-enter flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default p-4 shadow-card">
+                    <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
+                      <PillTabList>
+                        <PillTab variant="gray" isSelected={activityFilter === 'all'} onSelect={() => setActivityFilter('all')}>
+                          全部记录 ({auditEntries.length})
+                        </PillTab>
+                        <PillTab variant="gray" isSelected={activityFilter === 'ok'} onSelect={() => setActivityFilter('ok')}>
+                          成功
+                        </PillTab>
+                        <PillTab variant="gray" isSelected={activityFilter === 'err'} onSelect={() => setActivityFilter('err')}>
+                          异常与拦截
+                        </PillTab>
+                        <PillTab
+                          variant="gray"
+                          isSelected={activityFilter === 'snapshots'}
+                          onSelect={() => {
+                            setActivityFilter('snapshots');
+                            void loadSnapshots();
+                          }}
+                        >
+                          <span className="flex items-center gap-1">
+                            <RiHistoryLine className="size-3.5" />
+                            快照回滚 ({snapshots.length})
+                          </span>
+                        </PillTab>
+                      </PillTabList>
 
-                      {selectedDiffFile && (
-                        <div className="min-h-0 flex-1">
-                          <DiffViewer
-                            projectRoot={activeProject}
-                            filePath={selectedDiffFile.path}
-                            diff={diffText}
-                            added={selectedDiffFile.added}
-                            deleted={selectedDiffFile.deleted}
-                            untracked={selectedDiffFile.untracked}
-                            loading={loadingDiff}
-                            onCopyForAi={(prompt) => void handleCopyText(prompt, '文件改动上下文')}
-                            onOpenFile={(fullPath, mode) => void handleOpenPath(fullPath, mode)}
-                            onRevertFile={handleRevertFile}
-                            onPreviewHtml={(relPath) => {
-                              setPreviewHtmlDoc({
-                                title: relPath,
-                                url: buildLocalPreviewUrl(activeProject, relPath),
-                              });
-                              setInspectorTab('preview');
-                              setInspectorOpen(true);
-                            }}
+                      <div className="flex items-center gap-2">
+                        {activityFilter !== 'snapshots' && (
+                          <SearchField
+                            aria-label="搜索动态"
+                            placeholder="筛选操作或命令…"
+                            size="small"
+                            shape="pill"
+                            value={auditQuery}
+                            onChange={setAuditQuery}
+                            className="w-48"
                           />
+                        )}
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          leadingIcon={RiTerminalBoxLine}
+                          disabled={!activeProject}
+                          onClick={() => void handleOpenPath(activeProject, 'terminal')}
+                        >
+                          打开终端
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+                      {activityFilter === 'snapshots' ? (
+                        snapshots.length === 0 ? (
+                          <div className="flex h-48 flex-col items-center justify-center gap-2 text-center text-[13px] text-text-secondary">
+                            <RiHistoryLine className="size-6 opacity-40" />
+                            <span>当前暂无文件快照记录（AI 每次改写文件前会自动备份）</span>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-2">
+                            {snapshots.map((snap) => (
+                              <div key={snap.id} className="cv-card flex items-center justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default/40 px-3.5 py-2.5">
+                                <div className="min-w-0">
+                                  <div className="truncate font-mono text-[12.5px] font-medium text-text-primary" title={snap.targetPath || snap.id}>
+                                    {snap.targetPath || snap.id}
+                                  </div>
+                                  <div className="mt-0.5 text-[11px] tabular-nums text-text-secondary">
+                                    {new Date(snap.at).toLocaleString()} · {humanToolLabel(snap.tool)} · {formatBytes(snap.bytes)}
+                                  </div>
+                                </div>
+                                <Button
+                                  variant="secondary"
+                                  size="xs"
+                                  leadingIcon={RiArrowGoBackLine}
+                                  disabled={rollingBackId === snap.id}
+                                  onClick={() => void handleRollbackSnapshot(snap)}
+                                >
+                                  {rollingBackId === snap.id ? '还原中…' : '一键回滚'}
+                                </Button>
+                              </div>
+                            ))}
+                          </div>
+                        )
+                      ) : filteredAudit.length === 0 ? (
+                        <div className="flex h-48 flex-col items-center justify-center gap-2 text-center text-[13px] text-text-secondary">
+                          <RiPulseLine className="size-6 opacity-40" />
+                          <span>{auditEntries.length === 0 ? '暂无 AI 执行记录' : '没有匹配的记录'}</span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-2">
+                          {filteredAudit.map((entry, idx) => (
+                            <div
+                              key={`${entry.at}-${entry.tool}-${idx}`}
+                              className="cv-card flex items-start justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default/40 px-3.5 py-2.5"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[13px] font-semibold text-text-primary" title={entry.tool}>
+                                    {humanToolLabel(entry.tool)}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-text-secondary">{entry.tool}</span>
+                                  <Chip color={entry.ok ? 'lime' : 'rose'} variant="subtle">{entry.outcome}</Chip>
+                                </div>
+                                {(entry.reason || entry.summary) && (
+                                  <div className="mt-1 break-all font-mono text-[11.5px] text-text-secondary">
+                                    {entry.reason || entry.summary}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 flex-col items-end gap-1">
+                                <span className="font-mono text-[11px] tabular-nums text-text-secondary">
+                                  {new Date(entry.at).toLocaleTimeString()} · {entry.durationMs}ms
+                                </span>
+                                {!entry.ok && (
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    leadingIcon={RiSparkling2Line}
+                                    onClick={() =>
+                                      void handleCopyText(
+                                        `本地操作 \`${entry.tool}\` 报错：\n\`\`\`\n${entry.reason || entry.summary || entry.outcome}\n\`\`\`\n请帮我排查并修复。`,
+                                        '报错上下文'
+                                      )
+                                    }
+                                  >
+                                    复制报错给 AI
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
-                  ) : (
-                    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
-                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-separator-border bg-background-primary-default p-5 shadow-card">
-                        <div>
-                          <div className="text-[14.5px] font-semibold text-text-primary">
-                            {gitSummary?.isGit ? '当前工作树干净，没有未提交的代码改动' : '当前目录未初始化 Git（已为你列出最近更新的文件）'}
-                          </div>
-                          <p className="mt-1 text-[12.5px] text-text-secondary">
-                            当网页端 Gemini / ChatGPT 修改本机代码后，这里的变更文件与红绿 Diff 会自动浮现，支持一键审查、撤销与回传上下文。
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <Button variant="secondary" size="small" leadingIcon={RiFolderOpenLine} disabled={!activeProject} onClick={() => void handleOpenPath(activeProject, 'reveal')}>
-                            打开文件夹
-                          </Button>
-                          <Button variant="secondary" size="small" leadingIcon={RiTerminalBoxLine} disabled={!activeProject} onClick={() => void handleOpenPath(activeProject, 'terminal')}>
-                            打开终端
-                          </Button>
-                        </div>
-                      </div>
-
-                      <section className="rounded-2xl border border-separator-border bg-background-primary-default p-5 shadow-card">
-                        <div className="mb-3 flex items-center justify-between">
-                          <h2 className="text-[14px] font-semibold text-text-primary">最近更新的项目文件</h2>
-                          <span className="text-[11.5px] text-text-secondary">点击即可快速打开或定位</span>
-                        </div>
-                        {!gitSummary?.recentFiles?.length ? (
-                          <div className="rounded-xl border border-dashed border-separator-border py-10 text-center text-[12.5px] text-text-secondary">
-                            该目录下暂无文件
-                          </div>
-                        ) : (
-                          <div className="flex flex-col divide-y divide-separator-border/70">
-                            {gitSummary.recentFiles.map((f) => {
-                              const full = `${activeProject.replace(/[\\/]+$/, '')}\\${f.relPath.replace(/\//g, '\\')}`;
-                              return (
-                                <div key={f.relPath} className="cv-card flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1">
-                                  <div className="flex min-w-0 items-center gap-2.5">
-                                    <RiFile3Line className="size-4 shrink-0 text-foreground-icon-secondary" />
-                                    <div className="min-w-0">
-                                      <div className="truncate font-mono text-[12.5px] font-medium text-text-primary" title={f.relPath}>
-                                        {f.relPath}
-                                      </div>
-                                      <div className="text-[11px] tabular-nums text-text-secondary">
-                                        {new Date(f.modifiedAt).toLocaleString()} · {formatBytes(f.size)}
-                                      </div>
-                                    </div>
-                                  </div>
-                                  <div className="flex shrink-0 items-center gap-1">
-                                    <Button variant="ghost" size="xs" leadingIcon={RiExternalLinkLine} onClick={() => void handleOpenPath(full, 'default')}>
-                                      打开
-                                    </Button>
-                                    <Button variant="ghost" size="xs" iconOnly leadingIcon={RiFolderOpenLine} aria-label="定位" onClick={() => void handleOpenPath(full, 'reveal')} />
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </section>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {centerTab === 'activity' && (
-                <div key="activity" className="animate-page-enter flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default p-4 shadow-card">
-                  <div className="mb-3 flex shrink-0 items-center justify-between gap-2">
-                    <PillTabList>
-                      <PillTab variant="gray" isSelected={auditFilter === 'all'} onSelect={() => setAuditFilter('all')}>全部</PillTab>
-                      <PillTab variant="gray" isSelected={auditFilter === 'ok'} onSelect={() => setAuditFilter('ok')}>成功</PillTab>
-                      <PillTab variant="gray" isSelected={auditFilter === 'err'} onSelect={() => setAuditFilter('err')}>异常与拦截</PillTab>
-                    </PillTabList>
-                    <Button variant="secondary" size="xs" leadingIcon={RiRefreshLine} onClick={() => void loadAudit(true)}>
-                      刷新
-                    </Button>
                   </div>
-
-                  <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-                    {filteredAudit.length === 0 ? (
-                      <div className="flex h-48 flex-col items-center justify-center gap-2 text-center text-[13px] text-text-secondary">
-                        <RiPulseLine className="size-6 opacity-40" />
-                        <span>{auditEntries.length === 0 ? '暂无 AI 操作记录' : '没有匹配的记录'}</span>
-                      </div>
-                    ) : (
-                      <div className="flex flex-col gap-2">
-                        {filteredAudit.map((entry, idx) => (
-                          <div
-                            key={`${entry.at}-${entry.tool}-${idx}`}
-                            className="cv-card flex items-start justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default/40 px-3.5 py-2.5"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-[13px] font-semibold text-text-primary" title={entry.tool}>
-                                  {humanToolLabel(entry.tool)}
-                                </span>
-                                <span className="font-mono text-[11px] text-text-secondary">{entry.tool}</span>
-                                <Chip color={entry.ok ? 'lime' : 'rose'} variant="subtle">{entry.outcome}</Chip>
-                              </div>
-                              {(entry.reason || entry.summary) && (
-                                <div className="mt-1 break-all font-mono text-[11.5px] text-text-secondary">
-                                  {entry.reason || entry.summary}
-                                </div>
-                              )}
-                            </div>
-                            <div className="flex shrink-0 flex-col items-end gap-1">
-                              <span className="font-mono text-[11px] tabular-nums text-text-secondary">
-                                {new Date(entry.at).toLocaleTimeString()} · {entry.durationMs}ms
-                              </span>
-                              {!entry.ok && (
-                                <Button
-                                  variant="ghost"
-                                  size="xs"
-                                  leadingIcon={RiSparkling2Line}
-                                  onClick={() =>
-                                    void handleCopyText(
-                                      `本地操作 \`${entry.tool}\` 报错：\n\`\`\`\n${entry.reason || entry.summary || entry.outcome}\n\`\`\`\n请帮我排查并修复。`,
-                                      '报错上下文'
-                                    )
-                                  }
-                                >
-                                  复制报错给 AI
-                                </Button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {centerTab === 'snapshots' && (
-                <div key="snapshots" className="animate-page-enter flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default p-4 shadow-card">
-                  <div className="mb-3 flex shrink-0 items-center justify-between">
-                    <div>
-                      <h2 className="text-[14px] font-semibold text-text-primary">AI 文件修改快照（一键后悔药）</h2>
-                      <p className="text-[12px] text-text-secondary">
-                        即使项目没有启用 Git，AI 每次改写文件前自动保留的快照都可在此一键还原。
-                      </p>
-                    </div>
-                    <Button variant="secondary" size="xs" leadingIcon={RiRefreshLine} onClick={() => void loadSnapshots()}>
-                      刷新
-                    </Button>
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-                    {snapshots.length === 0 ? (
-                      <div className="flex h-48 flex-col items-center justify-center gap-2 text-center text-[13px] text-text-secondary">
-                        <RiHistoryLine className="size-6 opacity-40" />
-                        <span>当前暂无文件快照记录</span>
-                      </div>
-                    ) : (
-                      <div className="flex flex-col gap-2">
-                        {snapshots.map((snap) => (
-                          <div key={snap.id} className="cv-card flex items-center justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default/40 px-3.5 py-2.5">
-                            <div className="min-w-0">
-                              <div className="truncate font-mono text-[12.5px] font-medium text-text-primary" title={snap.targetPath || snap.id}>
-                                {snap.targetPath || snap.id}
-                              </div>
-                              <div className="mt-0.5 text-[11px] tabular-nums text-text-secondary">
-                                {new Date(snap.at).toLocaleString()} · {humanToolLabel(snap.tool)} · {formatBytes(snap.bytes)}
-                              </div>
-                            </div>
-                            <Button
-                              variant="secondary"
-                              size="xs"
-                              leadingIcon={RiArrowGoBackLine}
-                              disabled={rollingBackId === snap.id}
-                              onClick={() => void handleRollbackSnapshot(snap)}
-                            >
-                              {rollingBackId === snap.id ? '还原中…' : '一键回滚'}
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </main>
-
-            {inspectorOpen ? (
-              <RightInspector
-                projectRoot={activeProject}
-                activeTab={inspectorTab}
-                onTabChange={setInspectorTab}
-                onCollapse={() => setInspectorOpen(false)}
-                auditEntries={auditEntries}
-                previewHtmlDoc={previewHtmlDoc}
-                onSetPreviewHtmlDoc={setPreviewHtmlDoc}
-                onNotify={showMsg}
-                onCopyText={(text, label) => void handleCopyText(text, label)}
-              />
-            ) : (
-              <aside
-                aria-label="右侧工具窄栏"
-                className="flex h-full w-[44px] shrink-0 flex-col items-center gap-1.5 border-l border-separator-border bg-background-primary-default/70 py-2.5"
-              >
-                {(
-                  [
-                    { id: 'files', label: '文件树', icon: RiFolder3Line },
-                    { id: 'preview', label: '内置预览（自动宽屏）', icon: RiGlobalLine },
-                    { id: 'terminal', label: '终端执行流', icon: RiTerminalBoxLine },
-                  ] as const
-                ).map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      title={item.label}
-                      aria-label={item.label}
-                      onClick={() => {
-                        setInspectorTab(item.id);
-                        setInspectorOpen(true);
-                      }}
-                      className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition hover:bg-background-tertiary-default hover:text-text-primary"
-                    >
-                      <Icon className="size-4" />
-                    </button>
-                  );
-                })}
-              </aside>
+                )}
+              </div>
             )}
-          </div>
+
+            {/* KEEP-ALIVE PREVIEW STAGE (Full-stage in Preview mode, 50/50 split when Split View is on, instant 0ms resume!) */}
+            <div
+              className={cx(
+                'min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+                showPreviewAny ? 'animate-page-enter flex' : 'hidden'
+              )}
+            >
+              <PreviewPane
+                activeUrl={previewState.url}
+                localDoc={previewState.localDoc}
+                onNavigateUrl={(url) => updatePreviewState((prev) => ({ ...prev, url }))}
+                onClearLocalDoc={() => updatePreviewState((prev) => ({ ...prev, localDoc: null }))}
+              />
+            </div>
+          </main>
         ) : (
           <SettingsView
             tab={settingsTab}
@@ -1451,6 +1586,9 @@ export default function App() {
           />
         )}
       </div>
+
+      {/* Global Command Palette (Ctrl+K) */}
+      <CommandPalette isOpen={paletteOpen} onClose={() => setPaletteOpen(false)} actions={paletteActions} />
 
       {/* Floating Bottom-Right Toast Stack */}
       {toasts.length > 0 && (
