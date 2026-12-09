@@ -44,18 +44,143 @@
   #root {
     height: 100%;
     font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    overscroll-behavior: none;
   }
+
+  /* Subtle native-style tactile press feedback */
+  button:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+}
+
+/* Native-feel minimal scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--color-text-secondary) 22%, transparent);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--color-text-secondary) 38%, transparent);
 }
 
 /* Apple-native glass vibrancy on floating sidebar & sticky header */
 .glass-sidebar {
-  background: color-mix(in srgb, var(--color-background-primary-default) 88%, transparent);
-  backdrop-filter: blur(26px) saturate(160%);
-  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  background: color-mix(in srgb, var(--color-background-secondary-default) 92%, var(--color-background-primary-default));
 }
 
 .glass-header {
-  background: color-mix(in srgb, var(--color-background-secondary-default) 82%, transparent);
+  background: color-mix(in srgb, var(--color-background-secondary-default) 88%, transparent);
   backdrop-filter: blur(22px) saturate(150%);
   -webkit-backdrop-filter: blur(22px) saturate(150%);
+}
+
+/* Dual-theme tactile sidebar selection (Light: refined soft mist; Dark: frosted titanium) */
+.nav-item-active {
+  background: rgba(15, 23, 42, 0.075);
+  color: var(--color-text-primary);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+
+.dark .nav-item-active {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--color-text-primary);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+
+/* Smooth fluid transitions */
+@keyframes pageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes toastEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes shimmerPulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+@keyframes statusPing {
+  0% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  75%, 100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.animate-page-enter {
+  animation: pageEnter 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-toast-enter {
+  animation: toastEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.skeleton-bar {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-text-secondary) 14%, transparent);
+  animation: shimmerPulse 1.4s ease-in-out infinite;
+}
+
+.status-ping {
+  animation: statusPing 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+/* 120fps GPU-friendly virtualization for long diffs & activity lists */
+.cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 22px;
+}
+
+.cv-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-page-enter,
+  .animate-toast-enter,
+  .skeleton-bar,
+  .status-ping {
+    animation: none !important;
+  }
+  button:active:not(:disabled) {
+    transform: none !important;
+  }
 }

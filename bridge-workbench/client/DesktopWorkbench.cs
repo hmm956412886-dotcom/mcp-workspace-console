@@ -28,27 +28,36 @@ sealed partial class DesktopWorkbench : Form
         Timeout = TimeSpan.FromSeconds(45), MaxResponseContentBufferSize = 8 * 1024 * 1024
     };
     readonly string binding = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Omni.instance");
+    readonly string windowStateFile = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Omni Local Bridge", "window-state.json");
     readonly string product;
     readonly string page;
     string state;
     string probedUrl;
     string probeReport;
     DateTime nextProbe;
+    bool currentDark;
 
     internal DesktopWorkbench() {
-        Text = "Omni Local Bridge · 安全控制工作台";
+        Text = "Local Bridge";
+        double dpiScale = GetSystemDpiScale();
         var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
-        int minW = Math.Min(780, Math.Max(640, workArea.Width - 40));
-        int minH = Math.Min(540, Math.Max(460, workArea.Height - 40));
-        int initW = Math.Min(1160, Math.Max(minW, (int)(workArea.Width * 0.80)));
-        int initH = Math.Min(760, Math.Max(minH, (int)(workArea.Height * 0.84)));
+        int minW = Math.Min((int)Math.Round(760 * dpiScale), Math.Max(600, workArea.Width - 40));
+        int minH = Math.Min((int)Math.Round(540 * dpiScale), Math.Max(440, workArea.Height - 40));
+        int initW = Math.Min((int)Math.Round(1120 * dpiScale), Math.Max(minW, (int)(workArea.Width * 0.80)));
+        int initH = Math.Min((int)Math.Round(740 * dpiScale), Math.Max(minH, (int)(workArea.Height * 0.84)));
         initW = Math.Min(initW, workArea.Width - 32);
         initH = Math.Min(initH, workArea.Height - 32);
         MinimumSize = new Size(minW, minH);
         Size = new Size(initW, initH);
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
-        BackColor = Color.FromArgb(247, 247, 247);
+        ShowIcon = false;
+        LoadWindowState(minW, minH);
+        Color initBg = currentDark ? Color.FromArgb(12, 12, 14) : Color.FromArgb(247, 247, 247);
+        BackColor = initBg;
+        view.DefaultBackgroundColor = initBg;
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         string manifest = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "package.json");
         product = File.Exists(manifest)
@@ -56,19 +65,78 @@ sealed partial class DesktopWorkbench : Form
             : "omni-local-bridge";
         state = IsFree ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".state") :
             File.Exists(binding) ? File.ReadAllText(binding).Trim() : "";
-        if (IsFree) Text = (product == "gpt-local-bridge" ? "GPT" : "Gemini") + " Local Bridge · 工作台";
         using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Workbench.html"))
         using (var reader = new StreamReader(stream)) page = reader.ReadToEnd();
         Controls.Add(view);
-        HandleCreated += delegate { ApplyWindowChrome(false); };
+        HandleCreated += delegate { ApplyWindowChrome(currentDark); };
+        FormClosing += delegate { SaveWindowState(); };
         Shown += OpenWorkbench;
     }
 
-    [DllImport("user32.dll")] static extern bool ReleaseCapture();
-    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern uint GetDpiForSystem();
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+    static double GetSystemDpiScale() {
+        try {
+            uint dpi = GetDpiForSystem();
+            if (dpi >= 96 && dpi <= 480) return dpi / 96.0;
+        } catch { }
+        return 1.0;
+    }
+
+    void LoadWindowState(int minW, int minH) {
+        try {
+            if (!File.Exists(windowStateFile)) return;
+            var saved = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(windowStateFile));
+            if (saved == null) return;
+            object rawDark;
+            if (saved.TryGetValue("dark", out rawDark)) currentDark = Convert.ToBoolean(rawDark);
+            object rawX, rawY, rawW, rawH;
+            if (saved.TryGetValue("x", out rawX) && saved.TryGetValue("y", out rawY) &&
+                saved.TryGetValue("width", out rawW) && saved.TryGetValue("height", out rawH)) {
+                int x = Convert.ToInt32(rawX);
+                int y = Convert.ToInt32(rawY);
+                int w = Math.Max(minW, Convert.ToInt32(rawW));
+                int h = Math.Max(minH, Convert.ToInt32(rawH));
+                var rect = new Rectangle(x, y, w, h);
+                bool visibleOnAnyScreen = false;
+                foreach (var screen in Screen.AllScreens) {
+                    var inter = Rectangle.Intersect(screen.WorkingArea, rect);
+                    if (inter.Width >= 200 && inter.Height >= 150) {
+                        visibleOnAnyScreen = true;
+                        break;
+                    }
+                }
+                if (visibleOnAnyScreen) {
+                    StartPosition = FormStartPosition.Manual;
+                    Bounds = rect;
+                }
+            }
+            object rawMax;
+            if (saved.TryGetValue("maximized", out rawMax) && Convert.ToBoolean(rawMax)) {
+                WindowState = FormWindowState.Maximized;
+            }
+        } catch { }
+    }
+
+    void SaveWindowState() {
+        try {
+            var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            var dir = Path.GetDirectoryName(windowStateFile);
+            if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(windowStateFile, json.Serialize(new {
+                x = bounds.X,
+                y = bounds.Y,
+                width = bounds.Width,
+                height = bounds.Height,
+                maximized = WindowState == FormWindowState.Maximized,
+                dark = currentDark
+            }));
+        } catch { }
+    }
+
     void ApplyWindowChrome(bool dark) {
+        currentDark = dark;
         try {
             int round = 2; // DWMWCP_ROUND (Windows 11 native rounded corners)
             DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
@@ -77,9 +145,13 @@ sealed partial class DesktopWorkbench : Form
             // COLORREF is 0x00BBGGRR: Light #F7F7F7, Dark #0C0C0E
             int caption = dark ? 0x000E0C0C : 0x00F7F7F7;
             DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int));
+            // Hide redundant caption text in the title bar while preserving "Local Bridge" in Taskbar / Alt+Tab
+            DwmSetWindowAttribute(Handle, 36, ref caption, sizeof(int));
             int border = dark ? 0x0026262A : 0x00EBEBEB;
             DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));
-            BackColor = dark ? Color.FromArgb(12, 12, 14) : Color.FromArgb(247, 247, 247);
+            Color bg = dark ? Color.FromArgb(12, 12, 14) : Color.FromArgb(247, 247, 247);
+            BackColor = bg;
+            view.DefaultBackgroundColor = bg;
         } catch { }
     }
 
@@ -99,53 +171,6 @@ sealed partial class DesktopWorkbench : Form
         });
     }
 
-    Control CreateTitleBar() {
-        var bar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Color.FromArgb(249, 250, 248) };
-        var name = new Label {
-            Text = IsFree ? (product == "gpt-local-bridge" ? "GPT Local Bridge" : "Gemini Local Bridge") : "Omni Local Bridge",
-            Font = new Font("Segoe UI", 10),
-            ForeColor = Color.FromArgb(30, 56, 50), Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(43, 0, 0, 0)
-        };
-        var mark = new PictureBox {
-            Image = Icon.ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom,
-            Location = new Point(12, 9), Size = new Size(22, 22), Enabled = false
-        };
-        name.Controls.Add(mark);
-        bar.Controls.Add(name);
-        var buttons = new FlowLayoutPanel {
-            Dock = DockStyle.Right, Width = 135, WrapContents = false,
-            FlowDirection = FlowDirection.LeftToRight, Margin = Padding.Empty
-        };
-        bar.Controls.Add(buttons);
-        name.MouseDown += delegate(object sender, MouseEventArgs e) {
-            if (e.Button == MouseButtons.Left && e.Clicks == 1) {
-                ReleaseCapture();
-                SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
-            }
-        };
-        name.DoubleClick += delegate { ToggleMaximize(); };
-        foreach (var item in new[] {
-            Tuple.Create("最小化窗口", "\uE921", new Action(() => WindowState = FormWindowState.Minimized)),
-            Tuple.Create("最大化或还原窗口", "\uE922", new Action(ToggleMaximize)),
-            Tuple.Create("关闭窗口", "\uE8BB", new Action(Close))
-        }) {
-            var button = new Button { AccessibleName = item.Item1, Text = item.Item2,
-                Font = new Font("Segoe MDL2 Assets", 10), Width = 45, Height = 40, Margin = Padding.Empty, FlatStyle = FlatStyle.Flat };
-            button.FlatAppearance.BorderSize = 0;
-            button.Click += delegate { item.Item3(); };
-            buttons.Controls.Add(button);
-        }
-        return bar;
-    }
-
-    void ToggleMaximize() {
-        MaximizedBounds = Screen.FromControl(this).WorkingArea;
-        WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
-    }
-
-
-
     async void OpenWorkbench(object sender, EventArgs args) {
         EnsureTailscaleRunning();
         try {
@@ -159,7 +184,14 @@ sealed partial class DesktopWorkbench : Form
             web.Settings.IsPasswordAutosaveEnabled = false;
             web.Settings.IsGeneralAutofillEnabled = false;
             web.NavigationStarting += (s, e) => { if (e.Uri != Address) e.Cancel = true; };
-            web.FrameNavigationStarting += (s, e) => e.Cancel = true;
+            web.FrameNavigationStarting += (s, e) => {
+                string u = e.Uri ?? "";
+                bool okFrame = u == "about:blank" || u == "about:srcdoc" ||
+                    u.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase) ||
+                    u.StartsWith("http://localhost:", StringComparison.OrdinalIgnoreCase) ||
+                    u.StartsWith(Address, StringComparison.OrdinalIgnoreCase);
+                if (!okFrame) e.Cancel = true;
+            };
             web.NewWindowRequested += (s, e) => e.Handled = true;
             web.DownloadStarting += (s, e) => e.Cancel = true;
             web.PermissionRequested += (s, e) => e.State = CoreWebView2PermissionState.Deny;
@@ -175,6 +207,10 @@ sealed partial class DesktopWorkbench : Form
                 } catch { }
             };
             web.Navigate(Address);
+            if (IsFree && File.Exists(SettingsFile)) {
+                try { StartExistingInstance(); }
+                catch (Exception error) { File.WriteAllText(StartLog, error.ToString()); }
+            }
         } catch (Exception error) {
             MessageBox.Show(this, "本地界面无法启动。请检查 Microsoft Edge WebView2 Runtime。" +
                 Environment.NewLine + error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -187,9 +223,27 @@ sealed partial class DesktopWorkbench : Form
     CoreWebView2WebResourceResponse Response(int status, string body, string type = "application/json") {
         string headers = "Content-Type: " + type + "; charset=utf-8\r\nCache-Control: no-store\r\n" +
             "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-            "connect-src 'self'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+            "connect-src 'self'; img-src data: https://omni-workbench.local; font-src data:; " +
+            "frame-src http://127.0.0.1:* http://localhost:* https://omni-workbench.local blob: data:; " +
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
         return view.CoreWebView2.Environment.CreateWebResourceResponse(
             new MemoryStream(Encoding.UTF8.GetBytes(body)), status, ((HttpStatusCode)status).ToString(), headers);
+    }
+
+    Dictionary<string, object> ReadJsonPayload(Stream input) {
+        byte[] raw = ReadRequestBody(input, 65536);
+        if (raw.Length == 0) return new Dictionary<string, object>();
+        return json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(raw)) ?? new Dictionary<string, object>();
+    }
+
+    static string GetStr(Dictionary<string, object> map, string key) {
+        object val;
+        return map != null && map.TryGetValue(key, out val) && val != null ? Convert.ToString(val) : "";
+    }
+
+    static bool GetBool(Dictionary<string, object> map, string key) {
+        object val;
+        return map != null && map.TryGetValue(key, out val) && val != null && Convert.ToBoolean(val);
     }
 
     async void Dispatch(object sender, CoreWebView2WebResourceRequestedEventArgs args) {
@@ -199,6 +253,8 @@ sealed partial class DesktopWorkbench : Form
                 string verb = args.Request.Method;
                 string route = verb + " " + uri.AbsolutePath;
                 if (uri.GetLeftPart(UriPartial.Authority) + "/" != Address) {
+                    // Allow localhost/127.0.0.1 subresources inside the built-in Preview iframe
+                    if (uri.IsLoopback && (uri.Scheme == "http" || uri.Scheme == "https")) return;
                     args.Response = Response(403, "{}");
                 } else if (route == "GET /") {
                     args.Response = Response(200, page, "text/html");
@@ -208,6 +264,67 @@ sealed partial class DesktopWorkbench : Form
                         controlReady = File.Exists(Path.Combine(state, "native-client.key")),
                         startupProblem = LastStartProblem(), settingsDamaged = SettingsDamaged(), product = product
                     }));
+                } else if (route == "GET /desktop/projects") {
+                    args.Response = Response(200, json.Serialize(ProjectInspector.LoadProjectsRegistry(json)));
+                } else if (route == "POST /desktop/projects") {
+                    var body = ReadJsonPayload(args.Request.Content);
+                    var list = new List<string>();
+                    object rawArr;
+                    if (body.TryGetValue("projects", out rawArr) && rawArr is System.Collections.IEnumerable) {
+                        foreach (var item in (System.Collections.IEnumerable)rawArr) {
+                            if (item != null) list.Add(Convert.ToString(item));
+                        }
+                    }
+                    args.Response = Response(200, json.Serialize(ProjectInspector.SaveProjectsRegistry(json, list)));
+                } else if (route == "POST /desktop/fs/list") {
+                    var body = ReadJsonPayload(args.Request.Content);
+                    string root = GetStr(body, "root");
+                    string rel = GetStr(body, "relPath");
+                    bool showHidden = GetBool(body, "showHidden");
+                    var res = await Task.Run(() => ProjectInspector.ListDirectory(root, rel, showHidden));
+                    args.Response = Response(200, json.Serialize(res));
+                } else if (route == "POST /desktop/fs/read") {
+                    var body = ReadJsonPayload(args.Request.Content);
+                    string root = GetStr(body, "root");
+                    string rel = GetStr(body, "relPath");
+                    var res = await Task.Run(() => ProjectInspector.ReadFile(root, rel));
+                    args.Response = Response(200, json.Serialize(res));
+                } else if (route == "POST /desktop/fs/open") {
+                    var body = ReadJsonPayload(args.Request.Content);
+                    string targetPath = GetStr(body, "path");
+                    string mode = GetStr(body, "mode");
+                    var res = await Task.Run(() => ProjectInspector.OpenPath(targetPath, mode));
+                    args.Response = Response(200, json.Serialize(res));
+                } else if (route == "POST /desktop/git/summary") {
+                    var body = ReadJsonPayload(args.Request.Content);
+                    string root = GetStr(body, "root");
+                    var res = await Task.Run(() => ProjectInspector.GetGitSummary(root));
+                    args.Response = Response(200, json.Serialize(res));
+                } else if (route == "POST /desktop/git/diff") {
+                    var body = ReadJsonPayload(args.Request.Content);
+                    string root = GetStr(body, "root");
+                    string filePath = GetStr(body, "filePath");
+                    bool untracked = GetBool(body, "untracked");
+                    var res = await Task.Run(() => ProjectInspector.GetGitDiff(root, filePath, untracked));
+                    args.Response = Response(200, json.Serialize(res));
+                } else if (route == "POST /desktop/git/revert") {
+                    var body = ReadJsonPayload(args.Request.Content);
+                    string root = GetStr(body, "root");
+                    string filePath = GetStr(body, "filePath");
+                    bool untracked = GetBool(body, "untracked");
+                    var res = await Task.Run(() => ProjectInspector.RevertGitFile(root, filePath, untracked));
+                    args.Response = Response(200, json.Serialize(res));
+                } else if (route == "POST /desktop/open-url") {
+                    var body = ReadJsonPayload(args.Request.Content);
+                    string targetUrl = GetStr(body, "url");
+                    Uri parsed;
+                    if (Uri.TryCreate(targetUrl, UriKind.Absolute, out parsed) &&
+                        (parsed.Scheme == "http" || parsed.Scheme == "https")) {
+                        Process.Start(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true });
+                        args.Response = Response(200, json.Serialize(new { ok = true }));
+                    } else {
+                        args.Response = Response(400, json.Serialize(new { ok = false, error = "无效的网址。" }));
+                    }
                 } else if (IsFree && route == "POST /desktop/cancel-install") {
                     args.Response = Response(200, json.Serialize(await CancelInstall()));
                 } else if (IsFree && route == "POST /desktop/recover-settings") {
@@ -353,8 +470,20 @@ static class BridgeProgram
 #endif
     }
 
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+    static void EnablePerMonitorDpi() {
+        try {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+        } catch { }
+        try { SetProcessDPIAware(); } catch { }
+    }
+
     [STAThread]
     static void Main() {
+        EnablePerMonitorDpi();
         ServicePointManager.SecurityProtocol = SecurityProtocolType.SystemDefault;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);

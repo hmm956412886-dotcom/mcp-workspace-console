@@ -1,9 +1,11 @@
 import { openProjectTools } from './tools/projects.mjs';
 import { openQuickTunnel } from './quick-tunnel.mjs';
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -21,6 +23,42 @@ import { createDesktopTools } from './tools/desktop.mjs';
 import { createWorkspaceTools } from './tools/workspace.mjs';
 
 const defaultProjectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const execFileAsync = promisify(execFile);
+
+function tailscaleExecutable() {
+  if (process.platform !== 'win32') return 'tailscale';
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const candidate = path.join(programFiles, 'Tailscale', 'tailscale.exe');
+  return candidate;
+}
+
+async function ensureFixedFunnel(origin, bridgePort) {
+  if (process.platform !== 'win32' || !origin) return '';
+  let url;
+  try { url = new URL(origin); } catch { return ''; }
+  if (url.protocol !== 'https:' || !url.hostname.endsWith('.ts.net')) return '';
+  const publicPort = url.port ? Number(url.port) : 443;
+  if (!Number.isInteger(publicPort) || publicPort < 1 || publicPort > 65535) return '';
+  let lastError = '';
+  const ports = publicPort === 443 ? [443] : [443, publicPort];
+  for (const port of ports) {
+    let configured = false;
+    for (const delayMs of [0, 1000, 2500, 5000, 10000]) {
+      if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
+      try {
+        await execFileAsync(tailscaleExecutable(), [
+          'funnel', '--bg', '--yes', `--https=${port}`, String(bridgePort),
+        ], { windowsHide: true, timeout: 15000 });
+        configured = true;
+        break;
+      } catch (error) {
+        lastError = error?.stderr?.trim() || error?.message || 'unknown error';
+      }
+    }
+    if (!configured) return `Tailscale Funnel 未恢复：${lastError}`;
+  }
+  return '';
+}
 
 async function ensureNativeKey(stateDir) {
   const file = path.join(stateDir, 'native-client.key');
@@ -132,7 +170,7 @@ export async function startOmniBridge(options = {}) {
     ownerToken,
     resourceUrl: resource,
     scopes: ['omni-local'],
-    platform: 'chatgpt',
+    platform: 'both',
     allowLoopbackCallback: Boolean(options.allowLoopbackCallback),
     getTtlSeconds: () => ({
       access: currentSettings.accessTokenDays * 86_400,
@@ -382,6 +420,10 @@ if (isEntrypoint) {
         tunnelProblem = '临时通道未建立。本机服务仍可用，请检查网络后重试临时通道。';
       }
     }
+    const fixedFunnelProblem = settings.installerConnection === 'existing'
+      ? await ensureFixedFunnel(settings.publicOrigin, settings.bridgePort)
+      : '';
+    if (fixedFunnelProblem) tunnelProblem = fixedFunnelProblem;
     return startOmniBridge({ reservedTunnel: tunnel, temporaryOrigin: tunnel?.origin, getTunnelProblem: () => tunnelProblem,
       onRestart: restart, onShutdown: () => shutdown() });
   }

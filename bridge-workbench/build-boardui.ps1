@@ -43,12 +43,15 @@ try {
     )
     $args = @(
         '/nologo', '/target:winexe', '/platform:x64', '/define:GEMINI_FREE',
-        "/out:$entry", "/resource:$page,Workbench.html", "/win32icon:$(Join-Path $upstreamClient 'bridge.ico')"
+        "/out:$entry", "/resource:$page,Workbench.html",
+        "/win32icon:$(Join-Path $PSScriptRoot 'client\bridge-v2.ico')",
+        "/win32manifest:$(Join-Path $PSScriptRoot 'client\app.manifest')"
     )
     $args += $refs | ForEach-Object { "/reference:$_" }
     $args += @(
         $localDesktop,
         (Join-Path $PSScriptRoot 'client\NativeFolderPicker.cs'),
+        (Join-Path $PSScriptRoot 'client\ProjectInspector.cs'),
         (Join-Path $upstreamClient 'DesktopSetup.cs'),
         (Join-Path $upstreamClient 'RouteCheck.cs')
     )
@@ -64,7 +67,7 @@ try {
     # Deploy unified Gemini + ChatGPT single-backend files
     $unifiedSrc = Join-Path $PSScriptRoot 'server-unified'
     if (Test-Path -LiteralPath $unifiedSrc) {
-        Copy-Item -Path (Join-Path $unifiedSrc '*') -Destination (Join-Path $Output 'src') -Force
+        Copy-Item -Path (Join-Path $unifiedSrc '*') -Destination (Join-Path $Output 'src') -Force -Recurse
     }
     Get-Item -LiteralPath (Join-Path $Output 'BridgeClient.exe') | Select-Object FullName, Length, LastWriteTime
 } finally {

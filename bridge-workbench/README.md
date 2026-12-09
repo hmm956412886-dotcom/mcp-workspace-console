@@ -1,91 +1,112 @@
-# Gemini Local Bridge · BoardUI 原生桌面工作台（完整使用手册）
+<div align="center">
 
-本目录为 **Gemini Local Bridge** 提供了基于 **BoardUI（React 19 + Tailwind CSS v4 + React Aria）** 的原生桌面端界面，以及适配 **Windows 11 原生圆角窗口、深浅色标题栏同步与 Tailscale 自动唤醒** 的 C# WebView2 桌面外壳。
+# Local Bridge Workbench
 
----
+**专为网页端 Gemini & ChatGPT 打造的 Codex 风格本地智能体伴侣工作台**
 
-## 一、核心亮点
+[![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-18181b?style=flat-square)](https://github.com/hmm956412886-dotcom/mcp-workspace-console/releases/latest)
+[![UI](https://img.shields.io/badge/UI-React%2019%20%2B%20Tailwind%20v4%20%2B%20BoardUI-27272a?style=flat-square)](#核心特性)
+[![MCP](https://img.shields.io/badge/MCP-Gemini%20%2B%20ChatGPT%20Unified-3f3f46?style=flat-square)](#架构一览)
+[![Tunnel](https://img.shields.io/badge/Tunnel-Tailscale%20Funnel%20Auto--Heal-10b981?style=flat-square)](#从零上手5-分钟跑通)
 
-- **BoardUI 原生组件 + 内置字体**：采用 BoardUI 官方组件源码与 `RemixIcon` 图标，内置打包 `Inter Variable` 与 `JetBrains Mono Variable` 字体，完全离线渲染，告别系统默认字体发虚。
-- **苹果石墨灰 / 钛灰极简配色**：支持一键切换浅色/深色主题，并与 Windows 11 原生标题栏实时同步变色。
-- **Gemini + ChatGPT 单后端二合一**：只需运行 1 个本地服务与 1 条 Tailscale Funnel 通道，Gemini 与 ChatGPT 网页端共用同一个 MCP 地址与授权密码；服务端会自动识别客户端类型（ChatGPT 自动开启本地图片预览，Gemini 自动隐藏不兼容资源）。
-- **Windows 11 原生窗口与资源管理器选框**：支持自适应屏幕比例居中打开、四边八角自由拉伸、原生大圆角、柔和阴影、Snap 贴靠分屏，以及现代 Windows 文件资源管理器风格的「选择文件夹」弹窗。
-- **启动自动唤醒 Tailscale（不动你的任何 Tailscale 配置）**：打开 `BridgeClient.exe` 或点击「启动本地桥」时，若检测到本机已安装 Tailscale 且未运行，会在后台静默拉起 Tailscale 客户端，**无需每次手动先开 Tailscale**，也不会修改你的任何 Tailscale 账号、路由或 Funnel 配置。
+把网页端 AI 的强大推理能力与本机真实工程环境无缝打通——在网页端对话，在桌面端实时审查红绿 Diff、切换多项目工作区、浏览文件与内置网页预览，告别纯日志黑盒。
 
----
+<br />
 
-## 二、为什么强烈推荐只用 Tailscale Funnel？
+<img src="docs/assets/workbench-preview.png" alt="Local Bridge Workbench 实拍界面" width="100%" />
 
-网页端 Gemini 连接本机 MCP 服务需要一个公网可访问的 **HTTPS 地址**。强烈建议直接用 **Tailscale Funnel**，不建议折腾临时通道：
-
-- **地址永久固定**：分配专属 `https://<你的设备名>.<tailnet>.ts.net` 域名，重启电脑或重启本地桥后地址不变，不用反复去 Gemini 网页端修改配置。
-- **零域名、零服务器成本**：免费个人账号即可开通，自带自动续期 HTTPS 证书。
-- **随工作台自动唤醒**：本客户端启动时会自动拉起 Tailscale，平时不用管它。
+</div>
 
 ---
 
-## 三、从零到跑通：完整安装与配置手册
+## 为什么做这个工作台？
 
-### 第 1 步：一键安装 Tailscale 并登录
+通过 MCP 把网页端 Gemini / ChatGPT 接到本机后，传统控制台只能看滚动日志：AI 到底改了哪几行代码、改坏了怎么一键撤回、多项目之间怎么防止串台、生成的网页怎么立刻预览，全都得切回资源管理器和终端手动翻找。
 
-打开 Windows PowerShell，直接运行以下一键安装命令：
+**Local Bridge Workbench** 参考 Codex 桌面端三栏工程工作台范式，将 **MCP 连接管理** 下沉到设置页，把主界面 100% 留给真正的开发协作：
+
+- **左栏 · 多项目管理与单活工作区**：自由添加任意数量的本地项目，点击即可无打扰浏览代码与 Diff；当前 MCP 正在服务的项目带有呼吸绿点标识，切换到新项目只需点一下 **「设为工作区」**，热切换沙盒边界且**不中断固定公网链接**。
+- **中栏 · 变更审查 / 动态摘要 / 快照回滚**：AI 修改本地文件后自动浮现 Git 红绿 Unified Diff，支持行号对照、一键 **「复制发给 AI」**、二次确认单文件撤销，以及按操作类型筛选的 AI 动态流与快照回滚。
+- **右栏 · 可折叠检查器（文件 / 预览 / 终端流）**：内置项目文件树与代码/图片查看器、内置 `localhost` / 本地 HTML 实时预览窗格，以及命令执行流与报错一键回传。
+
+---
+
+## 核心特性
+
+| 维度 | 能力说明 |
+| :--- | :--- |
+| **Codex 风格三栏工作台** | 左侧多项目导航 + 中央实时 Diff/动态/快照 + 右侧可折叠文件树/内置预览/终端流，快捷键支持 `Ctrl+B` 折叠右栏、`Ctrl+,` 打开设置、`Ctrl+K` 搜索动态。 |
+| **Gemini + ChatGPT 单后端二合一** | 仅运行 1 个本地 MCP 服务（默认 `:3135`）与 1 条公网 HTTPS 通道，服务端自动识别客户端类型（ChatGPT 自动开启本地图片预览，Gemini 自动过滤不兼容资源）。 |
+| **Tailscale 自动唤醒与 Funnel 自愈** | 打开桌面客户端即在后台静默唤醒 Tailscale；启动时幂等检查并自动恢复 `443` 与 `8443` 两条 Funnel 转发规则，重启电脑无需重新配置。 |
+| **Windows 11 原生高分屏质感** | C# WebView2 外壳开启 `PerMonitorV2` 真 HiDPI 渲染、无痕沉浸式标题栏（深浅双主题实时同步）、自动记忆窗口位置/尺寸/主题，内置离线 `Inter Variable` 与 `JetBrains Mono Variable` 字体。 |
+| **本地优先的安全隔离** | 文件浏览、Git Diff、路径打开等 `/desktop/*` 接口仅由 WebView2 本机拦截，**绝不暴露**到公网 MCP 端口；支持单活工作区严格边界与切换防误操作保护。 |
+
+---
+
+## 架构一览
+
+```mermaid
+flowchart LR
+    WebAI["网页端 Gemini / ChatGPT"] -->|"固定 HTTPS (443 / 8443)"| Funnel["Tailscale Funnel"]
+    Funnel -->|"本地反向代理"| MCP["统一 MCP 服务 (127.0.0.1:3135)"]
+    MCP <-->|"单活工作区沙盒读写"| Workspace["当前激活项目目录"]
+    UI["BridgeClient.exe (WebView2 + BoardUI)"] -->|"本地控制 API (127.0.0.1:3136)"| MCP
+    UI -.->|"纯本机拦截 /desktop/* (不经公网)"| Inspector["本地 Git Diff / 文件树 / 预览"]
+```
+
+---
+
+## 从零上手（5 分钟跑通）
+
+### 第 1 步：安装 Tailscale 并登录
+
+打开 Windows PowerShell，一键安装 Tailscale：
 
 ```powershell
 winget install -e --id Tailscale.Tailscale --accept-package-agreements --accept-source-agreements
 ```
 
-> 如果本机没有 `winget`，可直接前往 [Tailscale 官网下载 Windows 安装包](https://tailscale.com/download/windows) 双击安装。
+> 若系统未安装 `winget`，可前往 [Tailscale 官网](https://tailscale.com/download/windows) 下载 Windows 安装包。安装后在托盘点击 **Log in** 完成登录。
 
-安装完成后：
-1. 在开始菜单打开 **Tailscale**（右下角任务栏托盘会出现 Tailscale 图标）；
-2. 点击托盘图标 → **Log in**，在浏览器中用 Google / GitHub / Microsoft 账号登录即可。
+### 第 2 步：在 Tailscale 后台开启 HTTPS 与 Funnel（仅需一次）
 
-### 第 2 步：在 Tailscale 后台开启 HTTPS 与 Funnel（只需做一次）
-
-1. 打开 [Tailscale 管理控制台 → DNS 页面](https://login.tailscale.com/admin/dns)；
+1. 打开 [Tailscale 管理控制台 → DNS](https://login.tailscale.com/admin/dns)；
 2. 确认 **MagicDNS** 已开启；
 3. 下滑找到 **HTTPS Certificates**，点击 **Enable HTTPS**；
-4. 如果首次开启 Funnel 提示需要授权，点击浏览器给出的确认链接点一下 **Enable Funnel** 即可（全程只需 10 秒）。
+4. 首次启用 Funnel 时按提示点击一次 **Enable Funnel** 授权即可。
 
-### 第 3 步：一键开启本地桥端口的固定 HTTPS 转发
+### 第 3 步：配置固定公网 HTTPS 转发
 
-Gemini Local Bridge 默认本地服务端口为 **`3135`**。在 PowerShell 中执行以下**一条命令**即可将本地 `3135` 端口映射到固定公网 HTTPS（推荐使用 `8443` 端口，避免与本机其他 443 服务冲突）：
+本地 MCP 服务默认监听 `3135` 端口。执行以下命令映射永久固定的公网 HTTPS 地址（推荐使用 `8443` 避开本机其他 `443` 服务）：
 
 ```powershell
 tailscale funnel --bg --https=8443 3135
-```
-
-执行完成后，运行下面命令查看你的专属固定 HTTPS 地址：
-
-```powershell
 tailscale funnel status
 ```
 
-你会看到类似输出：
+看到如下输出即表示配置成功：
 
 ```text
 https://your-device.tailxxxx.ts.net:8443 (Funnel on)
 |-- / proxy http://127.0.0.1:3135
 ```
 
-记住这个 `https://your-device.tailxxxx.ts.net:8443`，这就是你的永久固定地址。
+> **自动恢复说明**：`--bg` 会持久化保存转发规则；桌面桥每次启动时还会自动幂等检查并恢复 `443`（不带端口）与 `8443` 两条转发，两条固定地址均可直接作为 MCP 接入地址使用。
 
-> 提示：`--bg` 参数会让该转发规则持久化保存，以后重启电脑后只要 Tailscale 启动就会自动生效，**不需要再次执行**。
+### 第 4 步：下载桌面端或从源码构建
 
-### 第 4 步：直接下载预编译桌面版（推荐）或从源码构建
+#### 方式 A：直接下载预编译运行包（推荐）
 
-#### 方式 1：直接下载现成 `.exe` 运行包（最省事，免编译）
+前往 [GitHub Releases](https://github.com/hmm956412886-dotcom/mcp-workspace-console/releases/latest) 下载最新 `win-x64.zip` 压缩包，解压到任意纯英文路径（例如 `D:\Apps\LocalBridge`），双击 **`BridgeClient.exe`** 即可使用。
 
-前往本仓库的 **[GitHub Releases 页面](https://github.com/hmm956412886-dotcom/mcp-workspace-console/releases/latest)**，下载 `LocalBridge-BoardUI-v1.0.2-win-x64.zip` 并解压到任意英文路径（例如 `D:\Apps\LocalBridge`），直接双击 **`BridgeClient.exe`** 即可启动。
-
-#### 方式 2：自己从源码构建（需 Node.js 20+ 与上游运行包）
+#### 方式 B：从源码构建（需 Node.js 20+ 与 .NET Framework 4.x）
 
 ```powershell
 # 1. 安装前端依赖
-cd bridge-workbench/app
+cd app
 npm install
 
-# 2. 返回 bridge-workbench 目录一键编译桌面客户端
+# 2. 返回仓库根目录编译桌面端（支持安全增量更新，保留已有 .state 与运行环境）
 cd ..
 .\build-boardui.ps1 `
   -Source '你的路径\gemini-local-bridge-main' `
@@ -93,32 +114,20 @@ cd ..
   -Output '你的路径\gemini-workbench-boardui'
 ```
 
-> `build-boardui.ps1` 支持安全增量更新：如果输出目录已存在，只会替换 `BridgeClient.exe`，不会覆盖你的 `.state`、`.venv`、`node_modules` 和 `workspaces`。
+### 第 5 步：绑定网页端 Gemini / ChatGPT
 
-#### 启动与初始化
-
-1. 双击输出目录中的 **`BridgeClient.exe`**；
-2. 首次使用时，点击左下角 **「环境体检与诊断」**，按界面提示检查并补齐运行组件；
-3. 进入左侧 **「安全与工作区」**：
-   - 选择 **工作区模式**（推荐）并指定你的主工作区目录；
-   - 按需添加「额外允许目录」和开启「允许执行终端命令」开关；
-   - 点击底部浮动条中的 **「保存设置」**。
-
-### 第 5 步：在工作台中绑定你的 Tailscale 地址并接入 Gemini 网页端
-
-1. 切到左侧 **「连接网页 AI」**：
-   - **Step 1**：通道模式选择 **「使用固定 HTTPS 域名」**，填入第 3 步拿到的 `https://your-device.tailxxxx.ts.net:8443`，点击 **「应用接入方式」**；
-   - **Step 2**：点击复制 **MCP 接入地址**（形如 `https://your-device.tailxxxx.ts.net:8443/mcp`）和 **Owner 授权密码**；
-2. 打开网页端 Gemini，在 MCP / 扩展连接设置中添加该 MCP 地址，按 OAuth 授权页提示输入 Owner 授权密码完成绑定；
-3. 回到工作台 **Step 3**：点击 **「复制首测指令」** 发送给 Gemini，同时点 **「开始验证连通性」**，看到绿色 **「已连通」** 即大功告成！
+1. 打开 `BridgeClient.exe`，点击左下角 **「设置与连接」**；
+2. 在 **连接网页 AI** 中选择 **「使用固定 HTTPS 域名」**，填入第 3 步的 `https://your-device.tailxxxx.ts.net:8443` 并应用；
+3. 复制生成的 **MCP 接入地址**（以 `/mcp` 结尾）和 **Owner 授权密码**，粘贴到网页端 Gemini 或 ChatGPT 的 MCP 连接配置中完成 OAuth 授权；
+4. 回到主界面，在左侧添加你的本地项目文件夹，点一下 **「设为工作区」**，即可开始协作。
 
 ---
 
-## 四、日常使用小贴士 & 常见排错
+## 日常使用与排错
 
-- **日常启动**：平时不需要先手动开 Tailscale，直接双击桌面的 **Gemini Local Bridge** 快捷方式，软件会在后台自动唤醒 Tailscale 并恢复连接。
-- **如果提示「公网检测失败」或网页端连不上**：
-  1. 在 PowerShell 运行 `tailscale status`，确认没有掉登录；
-  2. 运行 `tailscale funnel status`，确认 `8443 -> http://127.0.0.1:3135` 处于 `Funnel on` 状态；
-  3. 确认工作台顶部状态为 **运行中**（未开启「紧急暂停」）。
-- **隐私与安全**：切勿将运行目录中的 `.state/`、`oauth-store.json`、`owner-password.txt` 或 `native-client.key` 上传到任何公开代码仓库。
+- **日常启动**：无需手动先开 Tailscale，直接双击 `BridgeClient.exe`，客户端会自动在后台唤醒 Tailscale 并恢复 Funnel 通道。
+- **网页端连不上或提示公网检测失败**：
+  1. 在 PowerShell 运行 `tailscale status`，确认账号未掉线；
+  2. 运行 `tailscale funnel status`，确认 `8443 -> http://127.0.0.1:3135` 处于 `Funnel on`；
+  3. 确认工作台右上角处于 **运行中** 状态（未开启「紧急暂停」）。
+- **安全与隐私提示**：切勿将运行目录中的 `.state/`、`oauth-store.json`、`owner-password.txt` 或 `native-client.key` 提交到任何公开代码仓库。

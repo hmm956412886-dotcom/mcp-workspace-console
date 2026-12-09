@@ -59,14 +59,6 @@ export interface SnapshotItem {
   bytes: number;
 }
 
-export interface MemoryItem {
-  key?: string;
-  project?: string;
-  goal?: string;
-  content?: string;
-  updatedAt?: string;
-}
-
 export interface DesktopEnvironment {
   product?: string;
   configured?: boolean;
@@ -74,6 +66,71 @@ export interface DesktopEnvironment {
   firstSetup?: boolean;
   settingsDamaged?: boolean;
   startupProblem?: string;
+}
+
+export interface FsEntry {
+  name: string;
+  relPath: string;
+  isDir: boolean;
+  size: number;
+  modifiedAt: string;
+  ext: string;
+}
+
+export interface FsListResult {
+  ok: boolean;
+  root: string;
+  relPath: string;
+  entries: FsEntry[];
+  error?: string;
+}
+
+export interface FsReadResult {
+  ok: boolean;
+  kind: 'text' | 'image' | 'binary';
+  fullPath: string;
+  size: number;
+  lineCount?: number;
+  modifiedAt: string;
+  ext: string;
+  content?: string;
+  dataUrl?: string;
+  message?: string;
+  error?: string;
+}
+
+export interface GitChangedFile {
+  path: string;
+  code: string;
+  status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked';
+  untracked: boolean;
+  added: number;
+  deleted: number;
+}
+
+export interface RecentFileItem {
+  name: string;
+  relPath: string;
+  size: number;
+  modifiedAt: string;
+  ext: string;
+}
+
+export interface GitSummaryResult {
+  ok: boolean;
+  isGit: boolean;
+  branch: string;
+  files: GitChangedFile[];
+  recentFiles: RecentFileItem[];
+  error?: string;
+}
+
+export interface GitDiffResult {
+  ok: boolean;
+  filePath: string;
+  untracked: boolean;
+  diff: string;
+  error?: string;
 }
 
 export function apiFetch(url: string, options: RequestInit = {}) {
@@ -100,3 +157,34 @@ export async function postJson<T>(url: string, body?: unknown, useSession = true
   const res = await (useSession ? apiFetch(url, opts) : fetch(url, opts));
   return res.json() as Promise<T>;
 }
+
+export const listProjectFiles = (root: string, relPath = '', showHidden = false) =>
+  postJson<FsListResult>('/desktop/fs/list', { root, relPath, showHidden }, false);
+
+export const readProjectFile = (root: string, relPath: string) =>
+  postJson<FsReadResult>('/desktop/fs/read', { root, relPath }, false);
+
+export const openLocalPath = (path: string, mode: 'default' | 'reveal' | 'vscode' | 'terminal' = 'default') =>
+  postJson<{ ok: boolean; error?: string }>('/desktop/fs/open', { path, mode }, false);
+
+export const openExternalUrl = (url: string) =>
+  postJson<{ ok: boolean; error?: string }>('/desktop/open-url', { url }, false);
+
+export const getGitSummary = (root: string) =>
+  postJson<GitSummaryResult>('/desktop/git/summary', { root }, false);
+
+export const getGitDiff = (root: string, filePath: string, untracked = false) =>
+  postJson<GitDiffResult>('/desktop/git/diff', { root, filePath, untracked }, false);
+
+export const revertGitFile = (root: string, filePath: string, untracked = false) =>
+  postJson<{ ok: boolean; message?: string; error?: string }>(
+    '/desktop/git/revert',
+    { root, filePath, untracked },
+    false
+  );
+
+export const getProjectsRegistry = () =>
+  getJson<{ ok: boolean; projects: string[] }>('/desktop/projects', false);
+
+export const saveProjectsRegistry = (projects: string[]) =>
+  postJson<{ ok: boolean; projects: string[] }>('/desktop/projects', { projects }, false);
