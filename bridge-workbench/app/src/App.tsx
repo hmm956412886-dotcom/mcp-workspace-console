@@ -13,6 +13,7 @@ import {
   RiFolderOpenLine,
   RiGitBranchLine,
   RiGitCommitLine,
+  RiGlobalLine,
   RiHistoryLine,
   RiLayoutRight2Line,
   RiLinkM,
@@ -65,7 +66,7 @@ import {
 import { SearchField } from '@/components/base/search-field/search-field';
 import { PillTab, PillTabList } from '@/components/base/tabs/pill-tab';
 import { DiffViewer } from '@/components/workbench/DiffViewer';
-import { type InspectorTab, RightInspector } from '@/components/workbench/RightInspector';
+import { buildLocalPreviewUrl, type InspectorTab, RightInspector } from '@/components/workbench/RightInspector';
 import { type SettingsTab, SettingsView } from '@/components/workbench/SettingsView';
 import { cx } from '@/utils/cx';
 
@@ -161,7 +162,7 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('connect');
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('files');
-  const [previewHtmlDoc, setPreviewHtmlDoc] = useState<{ title: string; html: string } | null>(null);
+  const [previewHtmlDoc, setPreviewHtmlDoc] = useState<{ title: string; url: string } | null>(null);
 
   const [status, setStatus] = useState<BridgeStatus | null>(null);
   const [uptimeAnchor, setUptimeAnchor] = useState<{ baseSec: number; syncedAt: number }>({
@@ -1187,6 +1188,14 @@ export default function App() {
                             onCopyForAi={(prompt) => void handleCopyText(prompt, '文件改动上下文')}
                             onOpenFile={(fullPath, mode) => void handleOpenPath(fullPath, mode)}
                             onRevertFile={handleRevertFile}
+                            onPreviewHtml={(relPath) => {
+                              setPreviewHtmlDoc({
+                                title: relPath,
+                                url: buildLocalPreviewUrl(activeProject, relPath),
+                              });
+                              setInspectorTab('preview');
+                              setInspectorOpen(true);
+                            }}
                           />
                         </div>
                       )}
@@ -1372,17 +1381,48 @@ export default function App() {
               )}
             </main>
 
-            {inspectorOpen && (
+            {inspectorOpen ? (
               <RightInspector
                 projectRoot={activeProject}
                 activeTab={inspectorTab}
                 onTabChange={setInspectorTab}
+                onCollapse={() => setInspectorOpen(false)}
                 auditEntries={auditEntries}
                 previewHtmlDoc={previewHtmlDoc}
                 onSetPreviewHtmlDoc={setPreviewHtmlDoc}
                 onNotify={showMsg}
                 onCopyText={(text, label) => void handleCopyText(text, label)}
               />
+            ) : (
+              <aside
+                aria-label="右侧工具窄栏"
+                className="flex h-full w-[44px] shrink-0 flex-col items-center gap-1.5 border-l border-separator-border bg-background-primary-default/70 py-2.5"
+              >
+                {(
+                  [
+                    { id: 'files', label: '文件树', icon: RiFolder3Line },
+                    { id: 'preview', label: '内置预览（自动宽屏）', icon: RiGlobalLine },
+                    { id: 'terminal', label: '终端执行流', icon: RiTerminalBoxLine },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={item.label}
+                      aria-label={item.label}
+                      onClick={() => {
+                        setInspectorTab(item.id);
+                        setInspectorOpen(true);
+                      }}
+                      className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition hover:bg-background-tertiary-default hover:text-text-primary"
+                    >
+                      <Icon className="size-4" />
+                    </button>
+                  );
+                })}
+              </aside>
             )}
           </div>
         ) : (

@@ -221,15 +221,59 @@ internal static class ProjectInspector
         return new { ok = true };
     }
 
+    static readonly Dictionary<string, string> PreviewMimes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+        { ".html", "text/html; charset=utf-8" },
+        { ".htm", "text/html; charset=utf-8" },
+        { ".css", "text/css; charset=utf-8" },
+        { ".js", "application/javascript; charset=utf-8" },
+        { ".mjs", "application/javascript; charset=utf-8" },
+        { ".json", "application/json; charset=utf-8" },
+        { ".svg", "image/svg+xml" },
+        { ".png", "image/png" },
+        { ".jpg", "image/jpeg" },
+        { ".jpeg", "image/jpeg" },
+        { ".gif", "image/gif" },
+        { ".webp", "image/webp" },
+        { ".ico", "image/x-icon" },
+        { ".woff", "font/woff" },
+        { ".woff2", "font/woff2" },
+        { ".ttf", "font/ttf" },
+        { ".txt", "text/plain; charset=utf-8" },
+        { ".xml", "application/xml; charset=utf-8" }
+    };
+
+    internal static string GetPreviewMime(string filePath) {
+        string ext = Path.GetExtension(filePath) ?? "";
+        string mime;
+        return PreviewMimes.TryGetValue(ext, out mime) ? mime : "application/octet-stream";
+    }
+
+    static string GetGitPrefix(string fullRoot) {
+        string prefixOut, prefixErr;
+        int code = RunGit(fullRoot, "rev-parse --show-prefix", out prefixOut, out prefixErr);
+        if (code != 0 || String.IsNullOrWhiteSpace(prefixOut)) return "";
+        string p = prefixOut.Trim().Replace('\\', '/');
+        if (!p.EndsWith("/")) p += "/";
+        return p;
+    }
+
+    static string StripGitPrefix(string path, string prefix) {
+        string normalized = (path ?? "").Replace('\\', '/');
+        if (!String.IsNullOrEmpty(prefix) && normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) {
+            return normalized.Substring(prefix.Length);
+        }
+        return normalized;
+    }
+
     internal static object GetGitSummary(string root) {
         if (String.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) {
             return new { ok = false, isGit = false, branch = "", files = new object[0], recentFiles = new object[0] };
         }
         string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-        // Single-process git status + branch check (replaces 3 separate git.exe spawns!)
+        // Single-process git status scoped to "." so monorepo subdirectories never leak sibling folders
         string statusOut, statusErr;
-        int statusCode = RunGit(fullRoot, "status --porcelain=v1 -uall --branch", out statusOut, out statusErr);
+        int statusCode = RunGit(fullRoot, "status --porcelain=v1 -uall --branch -- .", out statusOut, out statusErr);
         if (statusCode != 0) {
             return new {
                 ok = true,
@@ -240,6 +284,7 @@ internal static class ProjectInspector
             };
         }
 
+        string gitPrefix = GetGitPrefix(fullRoot);
         string branch = "";
         var parsedRows = new List<Tuple<string, string, bool>>();
         bool hasTrackedChanges = false;
@@ -261,6 +306,8 @@ internal static class ProjectInspector
             }
             int arrow = filePath.IndexOf(" -> ", StringComparison.Ordinal);
             if (arrow >= 0) filePath = filePath.Substring(arrow + 4);
+            filePath = StripGitPrefix(filePath, gitPrefix);
+            if (String.IsNullOrWhiteSpace(filePath) || filePath.StartsWith("../")) continue;
             bool untracked = xy == "??";
             if (!untracked) hasTrackedChanges = true;
             parsedRows.Add(Tuple.Create(xy, filePath, untracked));
@@ -270,9 +317,9 @@ internal static class ProjectInspector
         var stats = new Dictionary<string, Tuple<int, int>>(StringComparer.OrdinalIgnoreCase);
         if (hasTrackedChanges) {
             string numOut, numErr;
-            RunGit(fullRoot, "diff HEAD --numstat", out numOut, out numErr);
+            RunGit(fullRoot, "diff HEAD --numstat -- .", out numOut, out numErr);
             if (String.IsNullOrWhiteSpace(numOut)) {
-                RunGit(fullRoot, "diff --numstat", out numOut, out numErr);
+                RunGit(fullRoot, "diff --numstat -- .", out numOut, out numErr);
             }
             foreach (string rawLine in numOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
                 var parts = rawLine.Split('\t');
@@ -280,7 +327,8 @@ internal static class ProjectInspector
                     int add, del;
                     Int32.TryParse(parts[0], out add);
                     Int32.TryParse(parts[1], out del);
-                    stats[parts[2].Trim()] = Tuple.Create(add, del);
+                    string rel = StripGitPrefix(parts[2].Trim(), gitPrefix);
+                    stats[rel] = Tuple.Create(add, del);
                 }
             }
         }
@@ -372,7 +420,22 @@ internal static class ProjectInspector
         }
         string safeArg = filePath.Replace("\"", "\\\"");
         string stdout, stderr;
-        int code = RunGit(fullRoot, "checkout HEAD -- \"" + safeArg + "\"", out stdout, out stderr);
+        // 1. Try modern git restore (handles both staged + unstaged tracked modifications cleanly)
+        int code = RunGit(fullRoot, "restore --source=HEAD --staged --worktree -- \"" + safeArg + "\"", out stdout, out stderr);
+        if (code == 0) {
+            return new { ok = true, message = "已撤销修改并还原文件：" + filePath };
+        }
+        // 2. If file was newly staged (does not exist in HEAD yet), unstage and remove it
+        string headCheckOut, headCheckErr;
+        int inHead = RunGit(fullRoot, "cat-file -e \"HEAD:./" + safeArg + "\"", out headCheckOut, out headCheckErr);
+        if (inHead != 0) {
+            RunGit(fullRoot, "rm -f --cached -- \"" + safeArg + "\"", out stdout, out stderr);
+            if (File.Exists(fullFile)) File.Delete(fullFile);
+            return new { ok = true, message = "已取消暂存并删除新建文件：" + filePath };
+        }
+        // 3. Fallback for older git versions
+        RunGit(fullRoot, "reset HEAD -- \"" + safeArg + "\"", out stdout, out stderr);
+        code = RunGit(fullRoot, "checkout HEAD -- \"" + safeArg + "\"", out stdout, out stderr);
         if (code != 0) {
             code = RunGit(fullRoot, "checkout -- \"" + safeArg + "\"", out stdout, out stderr);
         }

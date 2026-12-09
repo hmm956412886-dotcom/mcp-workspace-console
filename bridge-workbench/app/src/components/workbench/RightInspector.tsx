@@ -1,10 +1,13 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   RiArrowDownSLine,
   RiArrowLeftLine,
+  RiArrowRightDoubleLine,
   RiArrowRightSLine,
   RiCheckLine,
   RiCodeSSlashLine,
+  RiContractLeftRightLine,
+  RiExpandLeftRightLine,
   RiExternalLinkLine,
   RiFile3Line,
   RiFileCopyLine,
@@ -43,13 +46,30 @@ function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function encodeBase64UrlUtf8(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function buildLocalPreviewUrl(projectRoot: string, relPath: string): string {
+  const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const encodedRel = cleanRel
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `https://omni-workbench.local/desktop/preview/${encodeBase64UrlUtf8(projectRoot)}/${encodedRel}`;
+}
+
 export interface RightInspectorProps {
   projectRoot: string;
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
+  onCollapse: () => void;
   auditEntries: AuditEntry[];
-  previewHtmlDoc: { title: string; html: string } | null;
-  onSetPreviewHtmlDoc: (doc: { title: string; html: string } | null) => void;
+  previewHtmlDoc: { title: string; url: string } | null;
+  onSetPreviewHtmlDoc: (doc: { title: string; url: string } | null) => void;
   onNotify: (text: string, isErr?: boolean) => void;
   onCopyText: (text: string, label: string) => void;
 }
@@ -58,12 +78,66 @@ export const RightInspector = memo(function RightInspector({
   projectRoot,
   activeTab,
   onTabChange,
+  onCollapse,
   auditEntries,
   previewHtmlDoc,
   onSetPreviewHtmlDoc,
   onNotify,
   onCopyText,
 }: RightInspectorProps) {
+  // Adaptive width + drag-to-resize state
+  const [compactWidth, setCompactWidth] = useState<number>(() => {
+    const saved = Number(window.localStorage.getItem('lb.inspector.compactWidth') || 0);
+    return saved >= 300 && saved <= 560 ? saved : 380;
+  });
+  const [previewWidth, setPreviewWidth] = useState<number>(() => {
+    const saved = Number(window.localStorage.getItem('lb.inspector.previewWidth') || 0);
+    return saved >= 480 && saved <= 1200 ? saved : Math.max(660, Math.round(window.innerWidth * 0.52));
+  });
+  const [isWideMode, setIsWideMode] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartRef = useRef<{ x: number; w: number } | null>(null);
+
+  const clampWidth = useCallback((desired: number) => {
+    const avail = Math.max(640, window.innerWidth - 244);
+    const maxW = Math.max(420, avail - 260);
+    return Math.round(Math.min(maxW, Math.max(300, desired)));
+  }, []);
+
+  const currentWidth = useMemo(() => {
+    if (isWideMode) {
+      const avail = Math.max(640, window.innerWidth - 244);
+      return clampWidth(Math.round(avail * 0.72));
+    }
+    return clampWidth(activeTab === 'preview' ? previewWidth : compactWidth);
+  }, [activeTab, clampWidth, compactWidth, isWideMode, previewWidth]);
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const onMove = (e: MouseEvent) => {
+      const start = dragStartRef.current;
+      if (!start) return;
+      const next = clampWidth(start.w + (start.x - e.clientX));
+      setIsWideMode(false);
+      if (activeTab === 'preview') {
+        setPreviewWidth(next);
+      } else {
+        setCompactWidth(next);
+      }
+    };
+    const onUp = () => {
+      setIsDragging(false);
+      dragStartRef.current = null;
+      window.localStorage.setItem('lb.inspector.compactWidth', String(compactWidth));
+      window.localStorage.setItem('lb.inspector.previewWidth', String(previewWidth));
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [activeTab, clampWidth, compactWidth, isDragging, previewWidth]);
   // File tree state
   const [treeMap, setTreeMap] = useState<Record<string, FsEntry[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -100,12 +174,14 @@ export const RightInspector = memo(function RightInspector({
   useEffect(() => {
     setTreeMap({});
     setExpanded({});
+    setFileFilter('');
     setSelectedFile(null);
     setFileContent(null);
+    onSetPreviewHtmlDoc(null);
     if (projectRoot) {
       void loadDir('');
     }
-  }, [loadDir, projectRoot]);
+  }, [loadDir, onSetPreviewHtmlDoc, projectRoot]);
 
   const handleToggleDir = (relPath: string) => {
     const next = !expanded[relPath];
@@ -172,7 +248,45 @@ export const RightInspector = memo(function RightInspector({
   const isHtmlFile = fileContent?.ext === '.html' || fileContent?.ext === '.htm';
 
   return (
-    <aside className="flex h-full min-h-0 w-[370px] shrink-0 flex-col border-l border-separator-border bg-background-primary-default/80 xl:w-[410px]">
+    <aside
+      style={{ width: `${currentWidth}px` }}
+      className={cx(
+        'relative flex h-full min-h-0 shrink-0 flex-col border-l border-separator-border bg-background-primary-default/80',
+        !isDragging && 'transition-[width] duration-200 ease-out'
+      )}
+    >
+      {/* Interactive Drag-to-Resize Splitter */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖拽调整右侧面板宽度"
+        title="拖拽调整宽度 · 双击还原默认"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          dragStartRef.current = { x: e.clientX, w: currentWidth };
+          setIsDragging(true);
+        }}
+        onDoubleClick={() => {
+          setIsWideMode(false);
+          if (activeTab === 'preview') {
+            setPreviewWidth(Math.max(660, Math.round(window.innerWidth * 0.52)));
+          } else {
+            setCompactWidth(380);
+          }
+        }}
+        className={cx(
+          'group absolute inset-y-0 -left-[3px] z-30 w-[6px] cursor-col-resize select-none',
+          isDragging && 'bg-text-primary/20'
+        )}
+      >
+        <div
+          className={cx(
+            'mx-auto h-full w-[2px] transition-colors',
+            isDragging ? 'bg-text-primary/50' : 'bg-transparent group-hover:bg-text-primary/25'
+          )}
+        />
+      </div>
+
       {/* Inspector Header Tabs */}
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-separator-border px-3">
         <div className="flex items-center gap-1 rounded-xl bg-background-secondary-default p-0.5">
@@ -204,7 +318,7 @@ export const RightInspector = memo(function RightInspector({
           })}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
           {activeTab === 'files' && (
             <Button
               variant="ghost"
@@ -216,6 +330,15 @@ export const RightInspector = memo(function RightInspector({
               onClick={() => void loadDir('')}
             />
           )}
+          <Button
+            variant={isWideMode ? 'secondary' : 'ghost'}
+            size="xs"
+            iconOnly
+            leadingIcon={isWideMode ? RiContractLeftRightLine : RiExpandLeftRightLine}
+            aria-label={isWideMode ? '还原面板宽度' : '宽屏展开面板'}
+            title={isWideMode ? '还原默认宽度' : '宽屏展开（适合完整预览网页）'}
+            onClick={() => setIsWideMode((v) => !v)}
+          />
           <Button
             variant="ghost"
             size="xs"
@@ -235,6 +358,15 @@ export const RightInspector = memo(function RightInspector({
             title="在资源管理器中打开项目"
             disabled={!projectRoot}
             onClick={() => void handleSystemOpen(projectRoot, 'reveal')}
+          />
+          <Button
+            variant="ghost"
+            size="xs"
+            iconOnly
+            leadingIcon={RiArrowRightDoubleLine}
+            aria-label="收起右侧面板"
+            title="收起到右侧窄栏 (Ctrl+B)"
+            onClick={onCollapse}
           />
         </div>
       </div>
@@ -262,7 +394,7 @@ export const RightInspector = memo(function RightInspector({
                   </span>
                 </button>
                 <div className="flex shrink-0 items-center gap-1">
-                  {isHtmlFile && fileContent?.content && (
+                  {isHtmlFile && selectedFile && (
                     <Button
                       variant="primary"
                       size="xs"
@@ -270,7 +402,7 @@ export const RightInspector = memo(function RightInspector({
                       onClick={() => {
                         onSetPreviewHtmlDoc({
                           title: selectedFile,
-                          html: fileContent.content || '',
+                          url: buildLocalPreviewUrl(projectRoot, selectedFile),
                         });
                         onTabChange('preview');
                       }}
@@ -542,18 +674,17 @@ export const RightInspector = memo(function RightInspector({
           <div className="min-h-0 flex-1 bg-background-secondary-default/30">
             {previewHtmlDoc ? (
               <iframe
-                key={`doc-${previewKey}-${previewHtmlDoc.title}`}
+                key={`doc-${previewKey}-${previewHtmlDoc.url}`}
                 title={previewHtmlDoc.title}
-                srcDoc={previewHtmlDoc.html}
-                sandbox="allow-scripts allow-forms"
-                className="h-full w-full border-0 bg-white"
+                src={previewHtmlDoc.url}
+                className={cx('h-full w-full border-0 bg-white', isDragging && 'pointer-events-none')}
               />
             ) : activePreviewUrl ? (
               <iframe
                 key={`url-${previewKey}-${activePreviewUrl}`}
                 title="本地服务预览"
                 src={activePreviewUrl}
-                className="h-full w-full border-0 bg-white"
+                className={cx('h-full w-full border-0 bg-white', isDragging && 'pointer-events-none')}
               />
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[12.5px] text-text-secondary">

@@ -220,6 +220,21 @@ sealed partial class DesktopWorkbench : Form
 
 
 
+    CoreWebView2WebResourceResponse RawResponse(int status, byte[] bytes, string contentType) {
+        string headers = "Content-Type: " + contentType + "\r\nCache-Control: no-store\r\n";
+        return view.CoreWebView2.Environment.CreateWebResourceResponse(
+            new MemoryStream(bytes), status, ((HttpStatusCode)status).ToString(), headers);
+    }
+
+    static string DecodeBase64Url(string input) {
+        string s = (input ?? "").Replace('-', '+').Replace('_', '/');
+        switch (s.Length % 4) {
+            case 2: s += "=="; break;
+            case 3: s += "="; break;
+        }
+        return Encoding.UTF8.GetString(Convert.FromBase64String(s));
+    }
+
     CoreWebView2WebResourceResponse Response(int status, string body, string type = "application/json") {
         string headers = "Content-Type: " + type + "; charset=utf-8\r\nCache-Control: no-store\r\n" +
             "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
@@ -258,6 +273,23 @@ sealed partial class DesktopWorkbench : Form
                     args.Response = Response(403, "{}");
                 } else if (route == "GET /") {
                     args.Response = Response(200, page, "text/html");
+                } else if (verb == "GET" && uri.AbsolutePath.StartsWith("/desktop/preview/", StringComparison.Ordinal)) {
+                    string rest = uri.AbsolutePath.Substring("/desktop/preview/".Length);
+                    int slash = rest.IndexOf('/');
+                    if (slash <= 0) {
+                        args.Response = Response(400, "{}");
+                    } else {
+                        string rootPath = DecodeBase64Url(rest.Substring(0, slash));
+                        string relPath = Uri.UnescapeDataString(rest.Substring(slash + 1));
+                        string full = ProjectInspector.ResolveContainedPath(rootPath, relPath);
+                        if (Directory.Exists(full)) full = Path.Combine(full, "index.html");
+                        if (!File.Exists(full)) {
+                            args.Response = Response(404, "{}");
+                        } else {
+                            byte[] raw = await Task.Run(() => File.ReadAllBytes(full));
+                            args.Response = RawResponse(200, raw, ProjectInspector.GetPreviewMime(full));
+                        }
+                    }
                 } else if (route == "GET /desktop/environment") {
                     args.Response = Response(200, json.Serialize(new {
                         firstSetup = IsFree, configured = File.Exists(Path.Combine(state, "settings.json")) || (IsFree && File.Exists(SettingsBackup)),

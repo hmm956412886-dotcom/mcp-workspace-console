@@ -1,10 +1,11 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   RiArrowGoBackLine,
   RiCheckLine,
   RiExternalLinkLine,
   RiFileCopyLine,
   RiFolderOpenLine,
+  RiGlobalLine,
   RiSparkling2Line,
 } from '@remixicon/react';
 
@@ -75,6 +76,7 @@ export interface DiffViewerProps {
   onCopyForAi: (promptText: string) => void;
   onOpenFile: (fullPath: string, mode: 'default' | 'reveal' | 'vscode') => void;
   onRevertFile: (filePath: string, untracked: boolean) => Promise<void>;
+  onPreviewHtml?: (relPath: string) => void;
 }
 
 export const DiffViewer = memo(function DiffViewer({
@@ -88,10 +90,18 @@ export const DiffViewer = memo(function DiffViewer({
   onCopyForAi,
   onOpenFile,
   onRevertFile,
+  onPreviewHtml,
 }: DiffViewerProps) {
   const [confirmRevert, setConfirmRevert] = useState(false);
   const [reverting, setReverting] = useState(false);
   const [copiedAi, setCopiedAi] = useState(false);
+
+  // Reset armed revert state whenever switching files or projects
+  useEffect(() => {
+    setConfirmRevert(false);
+  }, [filePath, projectRoot]);
+
+  const isHtml = /\.(html?|htm)$/i.test(filePath);
 
   const parsed = useMemo(() => parseUnifiedDiff(diff), [diff]);
   const fullPath = useMemo(() => {
@@ -151,6 +161,16 @@ export const DiffViewer = memo(function DiffViewer({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {isHtml && onPreviewHtml && (
+            <Button
+              variant="secondary"
+              size="xs"
+              leadingIcon={RiGlobalLine}
+              onClick={() => onPreviewHtml(filePath)}
+            >
+              预览页面
+            </Button>
+          )}
           <Button
             variant="primary"
             size="xs"
