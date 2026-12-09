@@ -973,18 +973,39 @@ export default function App() {
                       </span>
                     </button>
                     {!proj.isLocked && (
-                      <button
-                        type="button"
-                        title="从列表移除（不删除本地文件）"
-                        aria-label={`从列表移除 ${proj.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleRemoveProject(proj.path);
-                        }}
-                        className="mr-1.5 hidden size-5 shrink-0 items-center justify-center rounded-md text-text-secondary opacity-70 transition hover:bg-text-primary/10 hover:text-text-primary hover:opacity-100 group-hover:inline-flex"
+                      <div
+                        className={cx(
+                          'mr-1.5 shrink-0 items-center gap-1',
+                          selected ? 'flex' : 'hidden group-hover:flex'
+                        )}
                       >
-                        <RiCloseLine className="size-3.5" />
-                      </button>
+                        {status?.ok && (
+                          <button
+                            type="button"
+                            disabled={switchingWorkspace}
+                            title={`将「${proj.name}」设为当前工作区`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              requestSwitchWorkspace(proj.path);
+                            }}
+                            className="rounded-md border border-separator-border bg-background-primary-default/90 px-1.5 py-0.5 text-[10.5px] font-medium text-text-primary transition hover:border-text-primary/30 hover:bg-background-primary-default disabled:opacity-50"
+                          >
+                            {switchingWorkspace ? '…' : '启用'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          title="从列表移除（不删除本地文件）"
+                          aria-label={`从列表移除 ${proj.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleRemoveProject(proj.path);
+                          }}
+                          className="inline-flex size-5 items-center justify-center rounded-md text-text-secondary opacity-70 transition hover:bg-text-primary/10 hover:text-text-primary hover:opacity-100"
+                        >
+                          <RiCloseLine className="size-3.5" />
+                        </button>
+                      </div>
                     )}
                   </div>
                 );
@@ -1109,19 +1130,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Right: Locked Zero-CLS Actions */}
+          {/* Right: 100% Immutable Global Controls (Zero-CLS) */}
           <div className="flex shrink-0 items-center justify-end gap-1.5">
-            {appView === 'project' && activeProject && status?.ok && !isActiveWorkspace && (
-              <Button
-                variant="primary"
-                size="xs"
-                disabled={switchingWorkspace}
-                onClick={() => requestSwitchWorkspace(activeProject)}
-              >
-                {switchingWorkspace ? '切换中…' : '设为工作区'}
-              </Button>
-            )}
-
             {appView === 'project' && (
               <>
                 <Button
@@ -1226,7 +1236,32 @@ export default function App() {
         </header>
 
         {appView === 'project' ? (
-          <main className="flex min-h-0 flex-1 gap-3 overflow-hidden p-3.5">
+          <>
+            {activeProject && status?.ok && !isActiveWorkspace && (
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-separator-border bg-background-primary-default/80 px-4 py-1.5 text-[12px]">
+                <div className="flex min-w-0 items-center gap-2 text-text-secondary">
+                  <span className="inline-flex size-1.5 shrink-0 rounded-full bg-amber-500 dark:bg-amber-400" />
+                  <span className="truncate">
+                    当前仅在浏览 <strong className="font-semibold text-text-primary">{folderBasename(activeProject)}</strong>
+                    {status.settings.workspace ? (
+                      <>
+                        {' '}· AI 仍服务于{' '}
+                        <span className="font-medium text-text-primary">{folderBasename(status.settings.workspace)}</span>
+                      </>
+                    ) : null}
+                  </span>
+                </div>
+                <Button
+                  variant="primary"
+                  size="xs"
+                  disabled={switchingWorkspace}
+                  onClick={() => requestSwitchWorkspace(activeProject)}
+                >
+                  {switchingWorkspace ? '切换中…' : '设为当前工作区'}
+                </Button>
+              </div>
+            )}
+            <main className="flex min-h-0 flex-1 gap-3 overflow-hidden p-3.5">
             {/* PRIMARY STAGE (Hidden only when Preview is full-stage) */}
             {!showPreviewFull && (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -1560,6 +1595,7 @@ export default function App() {
               />
             </div>
           </main>
+          </>
         ) : (
           <SettingsView
             tab={settingsTab}
