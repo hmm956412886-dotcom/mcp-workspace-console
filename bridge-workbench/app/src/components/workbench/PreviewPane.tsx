@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import {
   RiComputerLine,
   RiExternalLinkLine,
@@ -49,6 +49,11 @@ export const PreviewPane = memo(function PreviewPane({
   const [urlInput, setUrlInput] = useState(activeUrl || 'http://127.0.0.1:5173');
   const [viewport, setViewport] = useState<ViewportMode>('desktop');
   const [reloadKey, setReloadKey] = useState(0);
+
+  // Sync address bar input whenever activeUrl changes (e.g. switching projects in Keep-Alive mode)
+  useEffect(() => {
+    setUrlInput(activeUrl || 'http://127.0.0.1:5173');
+  }, [activeUrl]);
 
   const effectiveSrc = localDoc ? localDoc.url : activeUrl;
 

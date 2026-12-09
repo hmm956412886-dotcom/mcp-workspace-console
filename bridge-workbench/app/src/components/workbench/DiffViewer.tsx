@@ -72,6 +72,7 @@ export interface DiffViewerProps {
   added?: number;
   deleted?: number;
   untracked?: boolean;
+  readOnly?: boolean;
   loading?: boolean;
   onCopyForAi: (promptText: string) => void;
   onOpenFile: (fullPath: string, mode: 'default' | 'reveal' | 'vscode') => void;
@@ -86,6 +87,7 @@ export const DiffViewer = memo(function DiffViewer({
   added = 0,
   deleted = 0,
   untracked = false,
+  readOnly = false,
   loading = false,
   onCopyForAi,
   onOpenFile,
@@ -197,7 +199,7 @@ export const DiffViewer = memo(function DiffViewer({
             title="在资源管理器中定位"
             onClick={() => onOpenFile(fullPath, 'reveal')}
           />
-          {!confirmRevert ? (
+          {!readOnly && (!confirmRevert ? (
             <Button
               variant="ghost"
               size="xs"
@@ -224,7 +226,7 @@ export const DiffViewer = memo(function DiffViewer({
                 取消
               </Button>
             </div>
-          )}
+          ))}
         </div>
       </div>
 

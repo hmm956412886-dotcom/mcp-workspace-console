@@ -339,6 +339,19 @@ sealed partial class DesktopWorkbench : Form
                     bool untracked = GetBool(body, "untracked");
                     var res = await Task.Run(() => ProjectInspector.GetGitDiff(root, filePath, untracked));
                     args.Response = Response(200, json.Serialize(res));
+                } else if (route == "POST /desktop/git/commit-files") {
+                    var body = ReadJsonPayload(args.Request.Content);
+                    string root = GetStr(body, "root");
+                    string commitHash = GetStr(body, "commitHash");
+                    var res = await Task.Run(() => ProjectInspector.GetCommitFiles(root, commitHash));
+                    args.Response = Response(200, json.Serialize(res));
+                } else if (route == "POST /desktop/git/commit-diff") {
+                    var body = ReadJsonPayload(args.Request.Content);
+                    string root = GetStr(body, "root");
+                    string commitHash = GetStr(body, "commitHash");
+                    string filePath = GetStr(body, "filePath");
+                    var res = await Task.Run(() => ProjectInspector.GetCommitFileDiff(root, commitHash, filePath));
+                    args.Response = Response(200, json.Serialize(res));
                 } else if (route == "POST /desktop/git/revert") {
                     var body = ReadJsonPayload(args.Request.Content);
                     string root = GetStr(body, "root");

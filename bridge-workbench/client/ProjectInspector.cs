@@ -362,12 +362,90 @@ internal static class ProjectInspector
         // Only walk disk for recent files when there are no git changes to show (zero wasted I/O!)
         var recentFiles = files.Count == 0 ? CollectRecentFiles(fullRoot, 12) : new List<object>();
 
+        // Collect last 8 commits scoped to current directory so users can review Diff even after git commit!
+        var recentCommits = new List<object>();
+        string logOut, logErr;
+        if (RunGit(fullRoot, "log -n 8 --format=%H%x1f%h%x1f%s%x1f%cI -- .", out logOut, out logErr) == 0 && !String.IsNullOrWhiteSpace(logOut)) {
+            foreach (string line in logOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
+                var parts = line.Split('\x1f');
+                if (parts.Length >= 4) {
+                    recentCommits.Add(new {
+                        hash = parts[0].Trim(),
+                        shortHash = parts[1].Trim(),
+                        subject = parts[2].Trim(),
+                        at = parts[3].Trim()
+                    });
+                }
+            }
+        }
+
         return new {
             ok = true,
             isGit = true,
             branch = branch,
             files = files,
-            recentFiles = recentFiles
+            recentFiles = recentFiles,
+            recentCommits = recentCommits
+        };
+    }
+
+    static bool IsSafeCommitHash(string hash) {
+        if (String.IsNullOrWhiteSpace(hash) || hash.Length < 4 || hash.Length > 64) return false;
+        foreach (char c in hash) {
+            bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    internal static object GetCommitFiles(string root, string commitHash) {
+        if (String.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            throw new IOException("项目目录不存在。");
+        if (!IsSafeCommitHash(commitHash))
+            throw new IOException("无效的提交哈希。");
+        string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string gitPrefix = GetGitPrefix(fullRoot);
+        string numOut, numErr;
+        int code = RunGit(fullRoot, "show --numstat --format= " + commitHash + " -- .", out numOut, out numErr);
+        if (code != 0) throw new IOException(String.IsNullOrWhiteSpace(numErr) ? "读取提交文件失败。" : numErr.Trim());
+
+        var files = new List<object>();
+        foreach (string rawLine in numOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
+            var parts = rawLine.Split('\t');
+            if (parts.Length < 3) continue;
+            int add, del;
+            Int32.TryParse(parts[0], out add);
+            Int32.TryParse(parts[1], out del);
+            string rel = StripGitPrefix(parts[2].Trim(), gitPrefix);
+            if (String.IsNullOrWhiteSpace(rel) || rel.StartsWith("../")) continue;
+            files.Add(new {
+                path = rel,
+                code = "M",
+                status = add > 0 && del == 0 ? "added" : del > 0 && add == 0 ? "deleted" : "modified",
+                untracked = false,
+                added = add,
+                deleted = del
+            });
+        }
+        return new { ok = true, commitHash = commitHash, files = files };
+    }
+
+    internal static object GetCommitFileDiff(string root, string commitHash, string filePath) {
+        if (String.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            throw new IOException("项目目录不存在。");
+        if (!IsSafeCommitHash(commitHash))
+            throw new IOException("无效的提交哈希。");
+        string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        ResolveContainedPath(fullRoot, filePath);
+        string safeArg = filePath.Replace("\"", "\\\"");
+        string diffOut, diffErr;
+        RunGit(fullRoot, "show --format= " + commitHash + " -- \"" + safeArg + "\"", out diffOut, out diffErr);
+        return new {
+            ok = true,
+            commitHash = commitHash,
+            filePath = filePath,
+            untracked = false,
+            diff = diffOut
         };
     }
 

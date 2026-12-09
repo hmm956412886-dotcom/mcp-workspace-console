@@ -35,11 +35,14 @@ import {
   type AuditEntry,
   type BridgeStatus,
   type DesktopEnvironment,
+  getGitCommitFileDiff,
+  getGitCommitFiles,
   getGitDiff,
   getGitSummary,
   getJson,
   getProjectsRegistry,
   type GitChangedFile,
+  type GitCommitSummary,
   type GitSummaryResult,
   openLocalPath,
   postJson,
@@ -190,6 +193,13 @@ export default function App() {
   const [selectedDiffFile, setSelectedDiffFile] = useState<GitChangedFile | null>(null);
   const [diffText, setDiffText] = useState('');
   const [loadingDiff, setLoadingDiff] = useState(false);
+
+  // Review mode: uncommitted working tree vs recent git commits (auto-falls back to recent commit when clean!)
+  const [reviewSource, setReviewSource] = useState<'working' | 'commits'>('working');
+  const [selectedCommit, setSelectedCommit] = useState<GitCommitSummary | null>(null);
+  const [commitFiles, setCommitFiles] = useState<GitChangedFile[]>([]);
+  const [loadingCommitFiles, setLoadingCommitFiles] = useState(false);
+  const lastNonPreviewTabRef = useRef<Exclude<StageTab, 'preview'>>('review');
 
   // Per-project preview state (Keep-Alive across tab switches & remembered per project)
   const [previewState, setPreviewState] = useState<ProjectPreviewState>({ url: '', localDoc: null });
@@ -343,11 +353,13 @@ export default function App() {
   }, []);
 
   const loadFileDiff = useCallback(
-    async (root: string, file: GitChangedFile) => {
+    async (root: string, file: GitChangedFile, commitHash?: string) => {
       setSelectedDiffFile(file);
       setLoadingDiff(true);
       try {
-        const res = await getGitDiff(root, file.path, file.untracked);
+        const res = commitHash
+          ? await getGitCommitFileDiff(root, commitHash, file.path)
+          : await getGitDiff(root, file.path, file.untracked);
         setDiffText(res.diff || '');
       } catch (err) {
         setDiffText('');
@@ -359,15 +371,48 @@ export default function App() {
     [showMsg]
   );
 
+  const loadCommitFiles = useCallback(
+    async (root: string, commit: GitCommitSummary) => {
+      setSelectedCommit(commit);
+      setLoadingCommitFiles(true);
+      setSelectedDiffFile(null);
+      setDiffText('');
+      try {
+        const res = await getGitCommitFiles(root, commit.hash);
+        const list = res.ok && Array.isArray(res.files) ? res.files : [];
+        setCommitFiles(list);
+        if (list.length > 0) {
+          void loadFileDiff(root, list[0], commit.hash);
+        }
+      } catch (err) {
+        setCommitFiles([]);
+        showMsg('读取提交记录失败：' + (err as Error).message, true);
+      } finally {
+        setLoadingCommitFiles(false);
+      }
+    },
+    [loadFileDiff, showMsg]
+  );
+
   // Switch active stage tab and persist per project
   const selectStageTab = useCallback(
     (tab: StageTab) => {
+      if (tab !== 'preview') lastNonPreviewTabRef.current = tab;
       setStageTab(tab);
       if (activeProject) projectTabCacheRef.current[normPath(activeProject)] = tab;
       if (tab === 'activity') void loadSnapshots();
     },
     [activeProject, loadSnapshots]
   );
+
+  const toggleSplitPreview = useCallback(() => {
+    if (stageTab === 'preview') {
+      selectStageTab(lastNonPreviewTabRef.current || 'review');
+      setSplitPreview(true);
+    } else {
+      setSplitPreview((v) => !v);
+    }
+  }, [selectStageTab, stageTab]);
 
   // Switch inspected project with instant 0ms state restoration
   const selectProject = useCallback((projectPath: string) => {
@@ -479,6 +524,9 @@ export default function App() {
     setGitSummary(cached);
     setSelectedDiffFile(null);
     setDiffText('');
+    setSelectedCommit(null);
+    setCommitFiles([]);
+    setReviewSource(cached && cached.files.length === 0 && (cached.recentCommits?.length || 0) > 0 ? 'commits' : 'working');
     void loadProjectGit(activeProject, !cached);
     const gitTimer = window.setInterval(() => {
       if (!document.hidden && appView === 'project') void loadProjectGit(activeProject, false);
@@ -486,20 +534,31 @@ export default function App() {
     return () => window.clearInterval(gitTimer);
   }, [activeProject, appView, loadProjectGit]);
 
-  // Auto-select first changed file in Review stage
+  // Auto-select working file OR automatically switch to latest commit diff when working tree is clean
   useEffect(() => {
-    if (!activeProject || !gitSummary?.files?.length) {
-      if (selectedDiffFile && !gitSummary?.files?.length) {
-        setSelectedDiffFile(null);
-        setDiffText('');
+    if (!activeProject || !gitSummary?.isGit) return;
+    if (gitSummary.files.length > 0) {
+      if (reviewSource === 'working') {
+        const stillExists = selectedDiffFile
+          ? gitSummary.files.find((f) => f.path === selectedDiffFile.path)
+          : null;
+        if (!stillExists) void loadFileDiff(activeProject, gitSummary.files[0]);
       }
       return;
     }
-    const stillExists = selectedDiffFile
-      ? gitSummary.files.find((f) => f.path === selectedDiffFile.path)
-      : null;
-    if (!stillExists) void loadFileDiff(activeProject, gitSummary.files[0]);
-  }, [activeProject, gitSummary, loadFileDiff, selectedDiffFile]);
+    // Working tree is clean: auto-open the latest commit so user immediately sees AI's recent red/green Diff!
+    const commits = gitSummary.recentCommits || [];
+    if (commits.length > 0) {
+      if (reviewSource !== 'commits') setReviewSource('commits');
+      const stillValid = selectedCommit && commits.some((c) => c.hash === selectedCommit.hash);
+      if (!stillValid) {
+        void loadCommitFiles(activeProject, commits[0]);
+      }
+    } else if (selectedDiffFile) {
+      setSelectedDiffFile(null);
+      setDiffText('');
+    }
+  }, [activeProject, gitSummary, loadCommitFiles, loadFileDiff, reviewSource, selectedCommit, selectedDiffFile]);
 
   // Global keyboard shortcuts (Linear / Raycast velocity)
   useEffect(() => {
@@ -511,7 +570,7 @@ export default function App() {
         setPaletteOpen((v) => !v);
       } else if (k === '\\') {
         e.preventDefault();
-        setSplitPreview((v) => !v);
+        toggleSplitPreview();
       } else if (k === '1') {
         e.preventDefault();
         setAppView('project');
@@ -535,7 +594,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectStageTab]);
+  }, [selectStageTab, toggleSplitPreview]);
 
   const projectList = useMemo(() => {
     const primary = status?.settings?.workspace?.trim() || '';
@@ -809,7 +868,7 @@ export default function App() {
       { id: 'view-preview', group: '视图', label: '切换到「全宽预览」', hint: 'Ctrl+3', onSelect: () => { setAppView('project'); selectStageTab('preview'); } },
       { id: 'view-activity', group: '视图', label: '切换到「动态与快照」', hint: 'Ctrl+4', onSelect: () => { setAppView('project'); selectStageTab('activity'); } },
       { id: 'view-settings', group: '视图', label: '打开「设置与连接」', hint: 'Ctrl+,', onSelect: () => setAppView('settings') },
-      { id: 'act-split', group: '快捷操作', label: splitPreview ? '关闭右侧分屏预览' : '开启右侧 50/50 分屏预览', hint: 'Ctrl+\\', onSelect: () => setSplitPreview((v) => !v) }
+      { id: 'act-split', group: '快捷操作', label: splitPreview ? '关闭右侧分屏预览' : '开启右侧 50/50 分屏预览', hint: 'Ctrl+\\', onSelect: () => toggleSplitPreview() }
     );
     if (activeProject && status?.ok && !isActiveWorkspace) {
       items.push({
@@ -854,6 +913,7 @@ export default function App() {
     selectStageTab,
     splitPreview,
     status,
+    toggleSplitPreview,
   ]);
 
   const showPreviewFull = stageTab === 'preview';
@@ -973,12 +1033,7 @@ export default function App() {
                       </span>
                     </button>
                     {!proj.isLocked && (
-                      <div
-                        className={cx(
-                          'mr-1.5 shrink-0 items-center gap-1',
-                          selected ? 'flex' : 'hidden group-hover:flex'
-                        )}
-                      >
+                      <div className="mr-1.5 hidden shrink-0 items-center gap-1 group-hover:flex">
                         {status?.ok && (
                           <button
                             type="button"
@@ -1135,13 +1190,13 @@ export default function App() {
             {appView === 'project' && (
               <>
                 <Button
-                  variant={splitPreview ? 'secondary' : 'ghost'}
+                  variant={splitPreview && stageTab !== 'preview' ? 'secondary' : 'ghost'}
                   size="small"
                   iconOnly
                   leadingIcon={RiLayoutColumnLine}
                   aria-label="切换分屏预览"
-                  title={splitPreview ? '关闭右侧分屏预览 (Ctrl+\\)' : '右侧 50/50 分屏预览 (Ctrl+\\)'}
-                  onClick={() => setSplitPreview((v) => !v)}
+                  title={splitPreview && stageTab !== 'preview' ? '关闭右侧分屏预览 (Ctrl+\\)' : '右侧 50/50 分屏预览 (Ctrl+\\)'}
+                  onClick={toggleSplitPreview}
                 />
                 <Button
                   variant="ghost"
@@ -1265,7 +1320,7 @@ export default function App() {
             {/* PRIMARY STAGE (Hidden only when Preview is full-stage) */}
             {!showPreviewFull && (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {/* STAGE 1: REVIEW (Master-Detail Changed Files + DiffViewer) */}
+                {/* STAGE 1: REVIEW (Working Tree Diff + Recent Commits Diff) */}
                 {stageTab === 'review' && (
                   <div key="review" className="animate-page-enter flex min-h-0 flex-1 gap-3 overflow-hidden">
                     {loadingGit && !gitSummary ? (
@@ -1273,74 +1328,206 @@ export default function App() {
                         <div className="skeleton-bar h-6 w-48" />
                         <div className="skeleton-bar h-40 w-full" />
                       </div>
-                    ) : gitSummary?.isGit && gitSummary.files.length > 0 ? (
+                    ) : gitSummary?.isGit && (gitSummary.files.length > 0 || (gitSummary.recentCommits?.length || 0) > 0) ? (
                       <>
-                        {/* Compact Vertical Changed Files List */}
-                        <div className="flex h-full w-[220px] shrink-0 flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default shadow-card lg:w-[248px]">
-                          <div className="flex shrink-0 items-center justify-between border-b border-separator-border px-3 py-2.5">
-                            <span className="text-[12px] font-semibold text-text-primary">
-                              改动文件 ({gitSummary.files.length})
-                            </span>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              iconOnly
-                              leadingIcon={RiFolderOpenLine}
-                              aria-label="打开项目文件夹"
-                              title="在资源管理器中打开"
-                              onClick={() => void handleOpenPath(activeProject, 'reveal')}
-                            />
+                        {/* Left Column: Uncommitted / Recent Commits Switcher + File List */}
+                        <div className="flex h-full w-[248px] shrink-0 flex-col overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default shadow-card lg:w-[272px]">
+                          <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-separator-border p-2">
+                            <div className="flex flex-1 items-center gap-0.5 rounded-lg bg-background-secondary-default p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReviewSource('working');
+                                  if (gitSummary.files.length > 0) {
+                                    void loadFileDiff(activeProject, gitSummary.files[0]);
+                                  } else {
+                                    setSelectedDiffFile(null);
+                                    setDiffText('');
+                                  }
+                                }}
+                                className={cx(
+                                  'flex-1 rounded-md px-2 py-1 text-[11.5px] transition',
+                                  reviewSource === 'working'
+                                    ? 'bg-background-primary-default font-semibold text-text-primary shadow-xs'
+                                    : 'font-medium text-text-secondary hover:text-text-primary'
+                                )}
+                              >
+                                未提交 ({gitSummary.files.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReviewSource('commits');
+                                  const firstCommit = gitSummary.recentCommits?.[0];
+                                  if (firstCommit && (!selectedCommit || commitFiles.length === 0)) {
+                                    void loadCommitFiles(activeProject, firstCommit);
+                                  }
+                                }}
+                                className={cx(
+                                  'flex-1 rounded-md px-2 py-1 text-[11.5px] transition',
+                                  reviewSource === 'commits'
+                                    ? 'bg-background-primary-default font-semibold text-text-primary shadow-xs'
+                                    : 'font-medium text-text-secondary hover:text-text-primary'
+                                )}
+                              >
+                                最近提交 ({gitSummary.recentCommits?.length || 0})
+                              </button>
+                            </div>
                           </div>
+
+                          {reviewSource === 'commits' && (gitSummary.recentCommits?.length || 0) > 0 && (
+                            <div className="max-h-[168px] shrink-0 overflow-y-auto border-b border-separator-border bg-background-secondary-default/30 p-1.5">
+                              <div className="flex flex-col gap-0.5">
+                                {(gitSummary.recentCommits || []).map((c) => {
+                                  const isSel = selectedCommit?.hash === c.hash;
+                                  return (
+                                    <button
+                                      key={c.hash}
+                                      type="button"
+                                      title={`${c.shortHash} · ${c.subject}\n${new Date(c.at).toLocaleString()}`}
+                                      onClick={() => void loadCommitFiles(activeProject, c)}
+                                      className={cx(
+                                        'flex w-full flex-col rounded-lg px-2 py-1.5 text-left transition',
+                                        isSel
+                                          ? 'nav-item-active text-text-primary'
+                                          : 'text-text-secondary hover:bg-background-tertiary-default/70 hover:text-text-primary'
+                                      )}
+                                    >
+                                      <div className="flex items-center justify-between gap-1.5">
+                                        <span className="font-mono text-[10.5px] font-semibold opacity-80">{c.shortHash}</span>
+                                        <span className="text-[10px] tabular-nums opacity-60">
+                                          {new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                        </span>
+                                      </div>
+                                      <span className="truncate text-[11.5px] font-medium">{c.subject}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
                           <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-                            <div className="flex flex-col gap-0.5">
-                              {gitSummary.files.map((file) => {
-                                const active = selectedDiffFile?.path === file.path;
-                                const badge =
-                                  file.status === 'untracked' ? 'U' : file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M';
-                                return (
-                                  <button
-                                    key={file.path}
-                                    type="button"
-                                    title={file.path}
-                                    onClick={() => void loadFileDiff(activeProject, file)}
-                                    className={cx(
-                                      'flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition',
-                                      active
-                                        ? 'nav-item-active font-semibold text-text-primary'
-                                        : 'text-text-secondary hover:bg-background-tertiary-default/70 hover:text-text-primary'
-                                    )}
-                                  >
-                                    <span className="flex min-w-0 items-center gap-1.5">
-                                      <span
+                            {reviewSource === 'working' ? (
+                              gitSummary.files.length === 0 ? (
+                                <div className="flex h-full flex-col items-center justify-center gap-2 px-3 py-8 text-center text-[12px] text-text-secondary">
+                                  <span>工作树干净，暂无未提交改动</span>
+                                  {(gitSummary.recentCommits?.length || 0) > 0 && (
+                                    <Button
+                                      variant="secondary"
+                                      size="xs"
+                                      onClick={() => {
+                                        setReviewSource('commits');
+                                        const c = gitSummary.recentCommits?.[0];
+                                        if (c) void loadCommitFiles(activeProject, c);
+                                      }}
+                                    >
+                                      查看最近提交 Diff
+                                    </Button>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="flex flex-col gap-0.5">
+                                  {gitSummary.files.map((file) => {
+                                    const active = selectedDiffFile?.path === file.path;
+                                    const badge =
+                                      file.status === 'untracked' ? 'U' : file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M';
+                                    return (
+                                      <button
+                                        key={file.path}
+                                        type="button"
+                                        title={file.path}
+                                        onClick={() => void loadFileDiff(activeProject, file)}
                                         className={cx(
-                                          'flex size-4 shrink-0 items-center justify-center rounded font-mono text-[10px] font-bold',
-                                          file.status === 'untracked' || file.status === 'added'
-                                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                                            : file.status === 'deleted'
-                                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
-                                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                          'flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition',
+                                          active
+                                            ? 'nav-item-active font-semibold text-text-primary'
+                                            : 'text-text-secondary hover:bg-background-tertiary-default/70 hover:text-text-primary'
                                         )}
                                       >
-                                        {badge}
+                                        <span className="flex min-w-0 items-center gap-1.5">
+                                          <span
+                                            className={cx(
+                                              'flex size-4 shrink-0 items-center justify-center rounded font-mono text-[10px] font-bold',
+                                              file.status === 'untracked' || file.status === 'added'
+                                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                                : file.status === 'deleted'
+                                                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                            )}
+                                          >
+                                            {badge}
+                                          </span>
+                                          <span className="truncate font-mono">{file.path}</span>
+                                        </span>
+                                        {(file.added > 0 || file.deleted > 0) && (
+                                          <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-70">
+                                            {file.added > 0 ? `+${file.added}` : ''}
+                                            {file.deleted > 0 ? ` -${file.deleted}` : ''}
+                                          </span>
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )
+                            ) : loadingCommitFiles ? (
+                              <div className="flex flex-col gap-1.5 p-2">
+                                <div className="skeleton-bar h-7 w-full" />
+                                <div className="skeleton-bar h-7 w-full" />
+                              </div>
+                            ) : commitFiles.length === 0 ? (
+                              <div className="py-8 text-center text-[12px] text-text-secondary">该提交在当前目录无文件变更</div>
+                            ) : (
+                              <div className="flex flex-col gap-0.5">
+                                {commitFiles.map((file) => {
+                                  const active = selectedDiffFile?.path === file.path;
+                                  const badge = file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M';
+                                  return (
+                                    <button
+                                      key={file.path}
+                                      type="button"
+                                      title={file.path}
+                                      onClick={() => void loadFileDiff(activeProject, file, selectedCommit?.hash)}
+                                      className={cx(
+                                        'flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition',
+                                        active
+                                          ? 'nav-item-active font-semibold text-text-primary'
+                                          : 'text-text-secondary hover:bg-background-tertiary-default/70 hover:text-text-primary'
+                                      )}
+                                    >
+                                      <span className="flex min-w-0 items-center gap-1.5">
+                                        <span
+                                          className={cx(
+                                            'flex size-4 shrink-0 items-center justify-center rounded font-mono text-[10px] font-bold',
+                                            file.status === 'added'
+                                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                              : file.status === 'deleted'
+                                                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                          )}
+                                        >
+                                          {badge}
+                                        </span>
+                                        <span className="truncate font-mono">{file.path}</span>
                                       </span>
-                                      <span className="truncate font-mono">{file.path}</span>
-                                    </span>
-                                    {(file.added > 0 || file.deleted > 0) && (
-                                      <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-70">
-                                        {file.added > 0 ? `+${file.added}` : ''}
-                                        {file.deleted > 0 ? ` -${file.deleted}` : ''}
-                                      </span>
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
+                                      {(file.added > 0 || file.deleted > 0) && (
+                                        <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-70">
+                                          {file.added > 0 ? `+${file.added}` : ''}
+                                          {file.deleted > 0 ? ` -${file.deleted}` : ''}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
                         </div>
 
                         {/* Spacious Diff Canvas */}
-                        {selectedDiffFile && (
-                          <div className="min-h-0 min-w-0 flex-1">
+                        <div className="min-h-0 min-w-0 flex-1">
+                          {selectedDiffFile ? (
                             <DiffViewer
                               projectRoot={activeProject}
                               filePath={selectedDiffFile.path}
@@ -1348,14 +1535,20 @@ export default function App() {
                               added={selectedDiffFile.added}
                               deleted={selectedDiffFile.deleted}
                               untracked={selectedDiffFile.untracked}
+                              readOnly={reviewSource === 'commits'}
                               loading={loadingDiff}
                               onCopyForAi={(prompt) => void handleCopyText(prompt, '文件改动上下文')}
                               onOpenFile={(fullPath, mode) => void handleOpenPath(fullPath, mode)}
                               onRevertFile={handleRevertFile}
                               onPreviewHtml={openHtmlInPreview}
                             />
-                          </div>
-                        )}
+                          ) : (
+                            <div className="flex h-full flex-col items-center justify-center gap-2 rounded-2xl border border-separator-border bg-background-primary-default p-6 text-center text-[13px] text-text-secondary shadow-card">
+                              <RiGitCommitLine className="size-7 opacity-35" />
+                              <span>选择左侧文件查看红绿代码差异</span>
+                            </div>
+                          )}
+                        </div>
                       </>
                     ) : (
                       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
@@ -1427,17 +1620,20 @@ export default function App() {
                   </div>
                 )}
 
-                {/* STAGE 2: FULL-SIZE FILE EXPLORER */}
-                {stageTab === 'files' && (
-                  <div key="files" className="animate-page-enter flex min-h-0 flex-1 overflow-hidden">
-                    <FileExplorerPane
-                      projectRoot={activeProject}
-                      onPreviewHtml={openHtmlInPreview}
-                      onNotify={showMsg}
-                      onCopyText={(text, label) => void handleCopyText(text, label)}
-                    />
-                  </div>
-                )}
+                {/* STAGE 2: FULL-SIZE FILE EXPLORER (Keep-Alive so expanded tree & open file never reset!) */}
+                <div
+                  className={cx(
+                    'min-h-0 flex-1 overflow-hidden',
+                    stageTab === 'files' ? 'animate-page-enter flex' : 'hidden'
+                  )}
+                >
+                  <FileExplorerPane
+                    projectRoot={activeProject}
+                    onPreviewHtml={openHtmlInPreview}
+                    onNotify={showMsg}
+                    onCopyText={(text, label) => void handleCopyText(text, label)}
+                  />
+                </div>
 
                 {/* STAGE 4: UNIFIED ACTIVITY + TERMINAL + SNAPSHOTS */}
                 {stageTab === 'activity' && (

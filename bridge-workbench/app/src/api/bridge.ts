@@ -116,12 +116,20 @@ export interface RecentFileItem {
   ext: string;
 }
 
+export interface GitCommitSummary {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  at: string;
+}
+
 export interface GitSummaryResult {
   ok: boolean;
   isGit: boolean;
   branch: string;
   files: GitChangedFile[];
   recentFiles: RecentFileItem[];
+  recentCommits?: GitCommitSummary[];
   error?: string;
 }
 
@@ -175,6 +183,16 @@ export const getGitSummary = (root: string) =>
 
 export const getGitDiff = (root: string, filePath: string, untracked = false) =>
   postJson<GitDiffResult>('/desktop/git/diff', { root, filePath, untracked }, false);
+
+export const getGitCommitFiles = (root: string, commitHash: string) =>
+  postJson<{ ok: boolean; commitHash: string; files: GitChangedFile[]; error?: string }>(
+    '/desktop/git/commit-files',
+    { root, commitHash },
+    false
+  );
+
+export const getGitCommitFileDiff = (root: string, commitHash: string, filePath: string) =>
+  postJson<GitDiffResult>('/desktop/git/commit-diff', { root, commitHash, filePath }, false);
 
 export const revertGitFile = (root: string, filePath: string, untracked = false) =>
   postJson<{ ok: boolean; message?: string; error?: string }>(
