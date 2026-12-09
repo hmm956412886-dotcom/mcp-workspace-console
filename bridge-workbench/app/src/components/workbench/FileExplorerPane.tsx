@@ -383,8 +383,8 @@ export const FileExplorerPane = memo(function FileExplorerPane({
                       size="xs"
                       iconOnly
                       leadingIcon={RiGlobalLine}
-                      aria-label="固定到独立预览页"
-                      title="固定到独立「预览」标签页"
+                      aria-label="在右侧分屏中打开预览"
+                      title="在右侧分屏中打开预览"
                       onClick={() => onPreviewHtml(selectedFile)}
                     />
                   </>

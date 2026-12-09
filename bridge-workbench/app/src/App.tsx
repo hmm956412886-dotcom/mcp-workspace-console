@@ -79,7 +79,7 @@ import { type SettingsTab, SettingsView } from '@/components/workbench/SettingsV
 import { cx } from '@/utils/cx';
 
 type AppView = 'project' | 'settings';
-type StageTab = 'review' | 'files' | 'preview' | 'activity';
+type StageTab = 'files' | 'review' | 'activity';
 type ActivityFilter = 'all' | 'ok' | 'err' | 'snapshots';
 
 interface ToastItem {
@@ -170,7 +170,7 @@ const LiveUptime = memo(function LiveUptime({
 
 export default function App() {
   const [appView, setAppView] = useState<AppView>('project');
-  const [stageTab, setStageTab] = useState<StageTab>('review');
+  const [stageTab, setStageTab] = useState<StageTab>('files');
   const [splitPreview, setSplitPreview] = useState(false);
   const [splitRatio, setSplitRatio] = useState<number>(() => {
     try {
@@ -212,7 +212,6 @@ export default function App() {
   const [selectedCommit, setSelectedCommit] = useState<GitCommitSummary | null>(null);
   const [commitFiles, setCommitFiles] = useState<GitChangedFile[]>([]);
   const [loadingCommitFiles, setLoadingCommitFiles] = useState(false);
-  const lastNonPreviewTabRef = useRef<Exclude<StageTab, 'preview'>>('review');
 
   // Per-project preview state (Keep-Alive across tab switches & remembered per project)
   const [previewState, setPreviewState] = useState<ProjectPreviewState>({ url: '', localDoc: null });
@@ -410,7 +409,6 @@ export default function App() {
   // Switch active stage tab and persist per project
   const selectStageTab = useCallback(
     (tab: StageTab) => {
-      if (tab !== 'preview') lastNonPreviewTabRef.current = tab;
       setStageTab(tab);
       if (activeProject) projectTabCacheRef.current[normPath(activeProject)] = tab;
       if (tab === 'activity') void loadSnapshots();
@@ -419,20 +417,15 @@ export default function App() {
   );
 
   const toggleSplitPreview = useCallback(() => {
-    if (stageTab === 'preview') {
-      selectStageTab(lastNonPreviewTabRef.current || 'review');
-      setSplitPreview(true);
-    } else {
-      setSplitPreview((v) => !v);
-    }
-  }, [selectStageTab, stageTab]);
+    setSplitPreview((v) => !v);
+  }, []);
 
   // Switch inspected project with instant 0ms state restoration
   const selectProject = useCallback((projectPath: string) => {
     const key = normPath(projectPath);
     setActiveProject(projectPath);
     setAppView('project');
-    setStageTab(projectTabCacheRef.current[key] || 'review');
+    setStageTab(projectTabCacheRef.current[key] || 'files');
     setPreviewState(projectPreviewCacheRef.current[key] || { url: '', localDoc: null });
   }, []);
 
@@ -455,9 +448,9 @@ export default function App() {
         ...prev,
         localDoc: { title: relPath, url: buildLocalPreviewUrl(activeProject, relPath) },
       }));
-      selectStageTab('preview');
+      setSplitPreview(true);
     },
-    [activeProject, selectStageTab, updatePreviewState]
+    [activeProject, updatePreviewState]
   );
 
   // Initial load + background timers + native Windows 11 theme sync
@@ -597,16 +590,12 @@ export default function App() {
       } else if (k === '1') {
         e.preventDefault();
         setAppView('project');
-        selectStageTab('review');
+        selectStageTab('files');
       } else if (k === '2') {
         e.preventDefault();
         setAppView('project');
-        selectStageTab('files');
+        selectStageTab('review');
       } else if (k === '3') {
-        e.preventDefault();
-        setAppView('project');
-        selectStageTab('preview');
-      } else if (k === '4') {
         e.preventDefault();
         setAppView('project');
         selectStageTab('activity');
@@ -886,10 +875,9 @@ export default function App() {
       });
     }
     items.push(
-      { id: 'view-review', group: '视图', label: '切换到「变更审查」', hint: 'Ctrl+1', onSelect: () => { setAppView('project'); selectStageTab('review'); } },
-      { id: 'view-files', group: '视图', label: '切换到「项目文件」', hint: 'Ctrl+2', onSelect: () => { setAppView('project'); selectStageTab('files'); } },
-      { id: 'view-preview', group: '视图', label: '切换到「全宽预览」', hint: 'Ctrl+3', onSelect: () => { setAppView('project'); selectStageTab('preview'); } },
-      { id: 'view-activity', group: '视图', label: '切换到「动态与快照」', hint: 'Ctrl+4', onSelect: () => { setAppView('project'); selectStageTab('activity'); } },
+      { id: 'view-files', group: '视图', label: '切换到「项目文件」', hint: 'Ctrl+1', onSelect: () => { setAppView('project'); selectStageTab('files'); } },
+      { id: 'view-review', group: '视图', label: '切换到「变更审查」', hint: 'Ctrl+2', onSelect: () => { setAppView('project'); selectStageTab('review'); } },
+      { id: 'view-activity', group: '视图', label: '切换到「动态与快照」', hint: 'Ctrl+3', onSelect: () => { setAppView('project'); selectStageTab('activity'); } },
       { id: 'view-settings', group: '视图', label: '打开「设置与连接」', hint: 'Ctrl+,', onSelect: () => setAppView('settings') },
       { id: 'act-split', group: '快捷操作', label: splitPreview ? '关闭右侧分屏预览' : '开启右侧 50/50 分屏预览', hint: 'Ctrl+\\', onSelect: () => toggleSplitPreview() }
     );
@@ -939,9 +927,7 @@ export default function App() {
     toggleSplitPreview,
   ]);
 
-  const showPreviewFull = stageTab === 'preview';
-  const showPreviewSplit = splitPreview && stageTab !== 'preview';
-  const showPreviewAny = showPreviewFull || showPreviewSplit;
+  const showPreviewSplit = splitPreview;
 
   const startSplitDrag = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1194,13 +1180,12 @@ export default function App() {
                 )}
               </div>
 
-              {/* Center: Unified 4-Mode Stage Switcher */}
+              {/* Center: Unified 3-Mode Stage Switcher */}
               <div className="flex shrink-0 items-center gap-0.5 rounded-xl border border-separator-border/80 bg-background-primary-default/70 p-0.5">
                 {(
                   [
-                    { id: 'review', label: '审查', icon: RiGitCommitLine, badge: changedCount },
                     { id: 'files', label: '文件', icon: RiFolder3Line, badge: 0 },
-                    { id: 'preview', label: '预览', icon: RiGlobalLine, badge: 0 },
+                    { id: 'review', label: '审查', icon: RiGitCommitLine, badge: changedCount },
                     { id: 'activity', label: '动态', icon: RiPulseLine, badge: aiCallsCount },
                   ] as const
                 ).map((tab) => {
@@ -1244,12 +1229,12 @@ export default function App() {
             {appView === 'project' && (
               <>
                 <Button
-                  variant={splitPreview && stageTab !== 'preview' ? 'secondary' : 'ghost'}
+                  variant={splitPreview ? 'secondary' : 'ghost'}
                   size="small"
                   iconOnly
                   leadingIcon={RiLayoutColumnLine}
                   aria-label="切换分屏预览"
-                  title={splitPreview && stageTab !== 'preview' ? '关闭右侧分屏预览 (Ctrl+\\)' : '右侧可拖拽分屏预览 (Ctrl+\\)'}
+                  title={splitPreview ? '关闭右侧分屏预览 (Ctrl+\\)' : '右侧可拖拽分屏预览 (Ctrl+\\)'}
                   onClick={toggleSplitPreview}
                 />
                 <Button
@@ -1378,15 +1363,14 @@ export default function App() {
                 isDraggingSplit && 'cursor-col-resize select-none'
               )}
             >
-            {/* PRIMARY STAGE (Hidden only when Preview is full-stage) */}
-            {!showPreviewFull && (
-              <div
-                style={showPreviewSplit ? { width: `${splitRatio}%` } : undefined}
-                className={cx(
-                  'flex min-h-0 min-w-0 flex-col overflow-hidden',
-                  showPreviewSplit ? 'shrink-0' : 'flex-1'
-                )}
-              >
+            {/* PRIMARY STAGE */}
+            <div
+              style={showPreviewSplit ? { width: `${splitRatio}%` } : undefined}
+              className={cx(
+                'flex min-h-0 min-w-0 flex-col overflow-hidden',
+                showPreviewSplit ? 'shrink-0' : 'flex-1'
+              )}
+            >
                 {/* STAGE 1: REVIEW (Working Tree Diff + Recent Commits Diff) */}
                 {stageTab === 'review' && (
                   <div key="review" className="animate-page-enter flex min-h-0 flex-1 gap-3 overflow-hidden">
@@ -1729,8 +1713,7 @@ export default function App() {
                     formatBytes={formatBytes}
                   />
                 )}
-              </div>
-            )}
+            </div>
 
             {/* DRAGGABLE RESIZE HANDLE (Active only in Split Mode; double-click resets to 50%) */}
             {showPreviewSplit && (
@@ -1761,11 +1744,11 @@ export default function App() {
               </div>
             )}
 
-            {/* KEEP-ALIVE PREVIEW STAGE (Full-stage in Preview mode, draggable resizable split when Split View is on) */}
+            {/* KEEP-ALIVE PREVIEW DRAWER (On-demand draggable resizable split preview) */}
             <div
               className={cx(
                 'min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
-                showPreviewAny ? 'animate-page-enter flex' : 'hidden'
+                showPreviewSplit ? 'animate-page-enter flex' : 'hidden'
               )}
             >
               <PreviewPane
