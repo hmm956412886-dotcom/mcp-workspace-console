@@ -37,6 +37,9 @@ export interface BridgeStatus {
     available: boolean;
     toolCount?: number;
     reason?: string;
+    visionToolCount?: number;
+    totalToolCount?: number;
+    serverPid?: number;
   };
   settings: BridgeSettings;
 }

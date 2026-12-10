@@ -913,8 +913,10 @@ export const SettingsView = memo(function SettingsView({
                   <Chip color={status?.desktop?.available ? 'lime' : 'yellow'}>
                     Windows 桌面组件：{status?.desktop?.available ? `全局就绪 (${status.desktop.toolCount ?? 0} 工具)` : '未启用'}
                   </Chip>
-                  <Chip color="lime">
-                    无打扰视觉引擎：全局就绪（单窗 / 浏览器 / Blender）
+                  <Chip color={(status?.desktop?.visionToolCount ?? 0) > 0 ? 'lime' : 'yellow'}>
+                    {(status?.desktop?.visionToolCount ?? 0) > 0
+                      ? `无打扰视觉引擎：已加载 (${status?.desktop?.visionToolCount} 工具 · PID ${status?.desktop?.serverPid ?? '-'})`
+                      : '无打扰视觉引擎：待重启生效（请退出并重新启动本地桥）'}
                   </Chip>
                   <Chip color="neutral">
                     当前服务工作区：{status?.settings?.workspace || '未设置'}

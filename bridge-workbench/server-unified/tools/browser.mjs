@@ -1,6 +1,9 @@
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { checkedPath } from '../security.mjs';
 import { buildImageContent, fileExists, runGatedTool } from './tool-kit.mjs';
 
 const VIEWPORT_PRESETS = {
@@ -12,6 +15,72 @@ const VIEWPORT_PRESETS = {
 const IDLE_CLOSE_MS = 10 * 60 * 1000;
 const READ_ONLY_WEB = new Set(['web_inspect', 'web_console']);
 const DEV_PORTS = [5173, 3000, 4173, 5174, 8080, 8000, 4200, 3001];
+const STATIC_MIME = {
+  '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp', '.gif': 'image/gif', '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.wasm': 'application/wasm',
+};
+
+class LocalPreviewServer {
+  constructor(getRootFn) {
+    this.getRootFn = getRootFn;
+    this.server = null;
+    this.port = 0;
+  }
+  async ensureStarted() {
+    if (this.server && this.port) return this.port;
+    this.server = http.createServer(async (req, res) => {
+      try {
+        const root = path.resolve(this.getRootFn() || '.');
+        const reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
+        const rel = reqPath.replace(/^\/+/, '') || 'index.html';
+        let target = path.resolve(root, rel);
+        if (!target.toLowerCase().startsWith(root.toLowerCase())) {
+          res.writeHead(403); res.end('Forbidden'); return;
+        }
+        let st = await fs.stat(target).catch(() => null);
+        if (st?.isDirectory()) {
+          target = path.join(target, 'index.html');
+          st = await fs.stat(target).catch(() => null);
+        }
+        if (!st?.isFile()) {
+          res.writeHead(404); res.end('Not Found'); return;
+        }
+        const ext = path.extname(target).toLowerCase();
+        const body = await fs.readFile(target);
+        res.writeHead(200, { 'Content-Type': STATIC_MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+        res.end(body);
+      } catch {
+        res.writeHead(500); res.end('Error');
+      }
+    });
+    await new Promise((resolve, reject) => {
+      this.server.once('error', reject);
+      this.server.listen(0, '127.0.0.1', resolve);
+    });
+    this.port = this.server.address().port;
+    return this.port;
+  }
+  async urlForFile(absFile) {
+    const root = path.resolve(this.getRootFn() || '.');
+    const resolved = path.resolve(absFile);
+    if (!resolved.toLowerCase().startsWith(root.toLowerCase())) return null;
+    const port = await this.ensureStarted();
+    const rel = path.relative(root, resolved).split(path.sep).map(encodeURIComponent).join('/');
+    return `http://127.0.0.1:${port}/${rel}`;
+  }
+  async close() {
+    const srv = this.server;
+    this.server = null;
+    this.port = 0;
+    if (!srv) return;
+    await new Promise(r => srv.close(() => r()));
+  }
+}
 
 async function detectLocalDevUrl() {
   const checks = DEV_PORTS.map(async port => {
@@ -752,7 +821,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'URL to open (e.g. http://127.0.0.1:5173 or file:///...). Omit or pass "auto" to re-inspect the current page or auto-detect a running local frontend dev server.' },
+        url: { type: 'string', description: 'HTTP(S) URL OR a local workspace HTML path (e.g. "index.html", "dist/index.html" — auto-served on an invisible 127.0.0.1 static server with full ES Module/CSS support, NEVER open files externally). Omit or pass "auto" to auto-detect a running dev server or workspace index.html.' },
         viewport: {
           description: 'Viewport preset ("desktop" 1440x900, "tablet" 768x1024, "mobile" 390x844) or custom { width, height }.',
           oneOf: [
@@ -824,6 +893,7 @@ const TOOLS = [
 
 export function createBrowserTools({ stateDir, getSettings, audit, customApprove }) {
   const session = new HeadlessBrowserSession(stateDir);
+  const previewServer = new LocalPreviewServer(() => getSettings().workspace);
   const toolSet = new Set(TOOLS.map(t => t.name));
 
   return {
@@ -838,15 +908,34 @@ export function createBrowserTools({ stateDir, getSettings, audit, customApprove
         audit,
         signal,
         customApprove,
-        async execute() {
+        async execute(settings) {
           if (name === 'web_inspect') {
             let effectiveArgs = rawArgs;
-            if (rawArgs.url === 'auto' || (!rawArgs.url && !session.ws)) {
+            const rawUrl = typeof rawArgs.url === 'string' ? rawArgs.url.trim() : '';
+            if (rawUrl && !/^(https?:|about:|data:)/i.test(rawUrl)) {
+              const localInput = rawUrl.startsWith('file://') ? fileURLToPath(rawUrl) : rawUrl;
+              const safeFile = await checkedPath(localInput, settings);
+              const servedUrl = await previewServer.urlForFile(safeFile);
+              if (servedUrl) effectiveArgs = { ...rawArgs, url: servedUrl };
+            } else if (rawUrl === 'auto' || (!rawUrl && !session.ws)) {
               const detected = await detectLocalDevUrl();
               if (detected) {
                 effectiveArgs = { ...rawArgs, url: detected };
-              } else if (rawArgs.url === 'auto') {
-                throw new Error('No running local frontend dev server detected on ports 5173/3000/4173/5174/8080/8000/4200/3001. Pass an explicit url.');
+              } else {
+                const ws = settings.workspace || '';
+                const candidates = [path.join(ws, 'index.html'), path.join(ws, 'dist', 'index.html'), path.join(ws, 'public', 'index.html')];
+                let served = null;
+                for (const c of candidates) {
+                  if (await fileExists(c)) {
+                    served = await previewServer.urlForFile(c);
+                    if (served) break;
+                  }
+                }
+                if (served) {
+                  effectiveArgs = { ...rawArgs, url: served };
+                } else if (rawUrl === 'auto') {
+                  throw new Error('No running local dev server or index.html found in the current workspace. Pass an explicit url or HTML file path.');
+                }
               }
             }
             const { report, imgBase64, mimeType } = await session.inspect(effectiveArgs);
@@ -879,6 +968,7 @@ export function createBrowserTools({ stateDir, getSettings, audit, customApprove
     },
     async close() {
       await session.close();
+      await previewServer.close();
     },
   };
 }
