@@ -7,10 +7,10 @@ import { blocked, gateAction } from '../security.mjs';
 
 const DESKTOP_TOOLS = [
   'App', 'Click', 'Clipboard', 'DisplayInventory', 'Move',
-  'MultiEdit', 'MultiSelect', 'Notification', 'Screenshot', 'Scroll',
+  'MultiEdit', 'MultiSelect', 'Notification', 'Scroll',
   'Shortcut', 'Snapshot', 'Type', 'Wait', 'WaitFor',
 ];
-const READ_ONLY_DESKTOP = new Set(['win_DisplayInventory', 'win_Snapshot', 'win_Screenshot']);
+const READ_ONLY_DESKTOP = new Set(['win_DisplayInventory', 'win_Snapshot']);
 
 function whereExecutable(exe) {
   return new Promise(resolve => {
@@ -90,7 +90,9 @@ export async function createDesktopTools({ projectRoot, stateDir, getSettings, a
       .filter(t => DESKTOP_TOOLS.includes(t.name))
       .map(t => ({
         name: `win_${t.name}`,
-        description: t.description ?? t.name,
+        description: t.name === 'Snapshot'
+          ? '[FULL-DESKTOP UI AUTOMATION ONLY] Captures the entire physical screen + Windows accessibility tree strictly before desktop coordinate clicks (win_Click/win_Type). DO NOT use for webpages or frontend dev (use web_inspect), individual desktop apps or split-screen windows (use window_capture), or Blender scenes (use blender_inspect).'
+          : (t.description ?? t.name),
         inputSchema: t.inputSchema,
       }));
   } catch (err) {

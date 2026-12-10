@@ -37,9 +37,14 @@ static class WindowCaptureTool
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
 
     const uint PW_RENDERFULLCONTENT = 2;
+    const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     const int DWMWA_CLOAKED = 14;
+    static readonly HashSet<string> PrivateProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "1password", "bitwarden", "keepass", "keepassxc", "lastpass", "lockapp", "credentialuibroker"
+    };
 
     static readonly Dictionary<long, CachedFrame> FrameCache = new Dictionary<long, CachedFrame>();
     static readonly ImageCodecInfo JpegCodec = FindJpegCodec();
@@ -101,10 +106,12 @@ static class WindowCaptureTool
             if (!minimized && (w < 60 || h < 40)) return true;
             uint pid;
             GetWindowThreadProcessId(hWnd, out pid);
+            string procName = GetProcessName(pid);
+            if (PrivateProcesses.Contains(procName)) return true;
             list.Add(new Dictionary<string, object> {
                 { "hwnd", hWnd.ToInt64() },
                 { "pid", (int)pid },
-                { "process", GetProcessName(pid) },
+                { "process", procName },
                 { "title", title },
                 { "width", w },
                 { "height", h },
@@ -365,6 +372,22 @@ static class WindowCaptureTool
                 g.ReleaseHdc(hdc);
             }
             if (!captured) { bmp.Dispose(); return new { ok = false, error = "PrintWindow(PW_RENDERFULLCONTENT) failed." }; }
+
+            // Trim invisible Windows 11 DWM drop-shadow borders so split-screen/single-window captures are pixel-clean
+            RECT ext;
+            if (DwmGetWindowAttribute(targetHwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out ext, Marshal.SizeOf(typeof(RECT))) == 0)
+            {
+                int dx = Math.Max(0, ext.Left - r.Left);
+                int dy = Math.Max(0, ext.Top - r.Top);
+                int dw = Math.Min(bmp.Width - dx, ext.Right - ext.Left);
+                int dh = Math.Min(bmp.Height - dy, ext.Bottom - ext.Top);
+                if (dw >= 60 && dh >= 40 && (dx > 0 || dy > 0 || dw < bmp.Width || dh < bmp.Height))
+                {
+                    var trimmed = bmp.Clone(new Rectangle(dx, dy, dw, dh), PixelFormat.Format32bppArgb);
+                    bmp.Dispose();
+                    bmp = trimmed;
+                }
+            }
 
             bmp = CropNormalized(bmp, cropSpec);
             bmp = ResizeIfNeeded(bmp, maxWidth);

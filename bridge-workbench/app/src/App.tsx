@@ -241,8 +241,14 @@ export default function App() {
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
   const [startingBridge, setStartingBridge] = useState(false);
-  const [shutdownModalOpen, setShutdownModalOpen] = useState(false);
-  const [busySwitchTarget, setBusySwitchTarget] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    description: string;
+    body: string;
+    confirmLabel: string;
+    tone?: 'danger' | 'primary';
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
 
   // Toasts & copy feedback
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -743,11 +749,20 @@ export default function App() {
           Number.isFinite(Date.parse(e.at)) &&
           now - Date.parse(e.at) < 15000
       );
-      if (recentlyActive && currentWs) {
-        setBusySwitchTarget(targetPath);
-        return;
-      }
-      void commitSwitchWorkspace(targetPath);
+      const fromName = currentWs ? folderBasename(currentWs) : '未设置';
+      const toName = folderBasename(targetPath);
+      setConfirmAction({
+        title: '确认切换当前工作区',
+        description: recentlyActive && currentWs
+          ? 'AI 刚才正在操作当前项目，切换后将立即指向新目录。'
+          : '切换后 AI 的所有本地读写与命令都将指向新项目根目录。',
+        body: recentlyActive && currentWs
+          ? `当前工作区「${fromName}」在过去 15 秒内有 AI 调用记录。确认立即切换到「${toName}」（${targetPath}）吗？`
+          : `确认将当前服务工作区从「${fromName}」切换到「${toName}」（${targetPath}）吗？`,
+        confirmLabel: '确认切换',
+        tone: recentlyActive && currentWs ? 'danger' : 'primary',
+        onConfirm: () => void commitSwitchWorkspace(targetPath),
+      });
     },
     [auditEntries, commitSwitchWorkspace, status]
   );
@@ -770,49 +785,80 @@ export default function App() {
     }
   };
 
-  const handleRemoveProject = async (targetPath: string) => {
+  const handleRemoveProject = (targetPath: string) => {
     if (normPath(targetPath) === normPath(status?.settings?.workspace || '')) {
       showMsg('当前正在服务的工作区不可移除，请先切换其他项目为工作区。', true);
       return;
     }
-    const nextReg = projectRegistry.filter((p) => normPath(p) !== normPath(targetPath));
-    setProjectRegistry(nextReg);
-    await saveProjectsRegistry(nextReg);
-    if (normPath(activeProject) === normPath(targetPath)) {
-      selectProject(status?.settings?.workspace || nextReg[0] || '');
-    }
-    showMsg(`已从列表移除「${folderBasename(targetPath)}」（本地文件未删除）`);
+    const name = folderBasename(targetPath);
+    setConfirmAction({
+      title: '确认移除项目',
+      description: '仅从左侧项目列表移除，不会删除本地磁盘文件。',
+      body: `确认将「${name}」（${targetPath}）从项目列表中移除吗？移除后可随时重新添加。`,
+      confirmLabel: '确认移除',
+      tone: 'danger',
+      onConfirm: async () => {
+        const nextReg = projectRegistry.filter((p) => normPath(p) !== normPath(targetPath));
+        setProjectRegistry(nextReg);
+        await saveProjectsRegistry(nextReg);
+        if (normPath(activeProject) === normPath(targetPath)) {
+          selectProject(status?.settings?.workspace || nextReg[0] || '');
+        }
+        showMsg(`已从列表移除「${name}」（本地文件未删除）`);
+      },
+    });
   };
 
   const handleRevertFile = useCallback(
     async (filePath: string, untracked: boolean) => {
       if (!activeProject) return;
-      try {
-        const res = await revertGitFile(activeProject, filePath, untracked);
-        if (!res.ok) throw new Error(res.error || '撤销失败');
-        showMsg(res.message || `已撤销 ${filePath}`);
-        setSelectedDiffFile(null);
-        setDiffText('');
-        await loadProjectGit(activeProject, true);
-      } catch (err) {
-        showMsg((err as Error).message, true);
-      }
+      setConfirmAction({
+        title: untracked ? '确认删除未跟踪文件' : '确认撤销文件改动',
+        description: '此操作会直接修改本地工作区文件且不可撤销。',
+        body: untracked
+          ? `确认永久删除未跟踪的新文件「${filePath}」吗？`
+          : `确认丢弃「${filePath}」的所有未提交改动并恢复到上次提交状态吗？`,
+        confirmLabel: untracked ? '确认删除' : '确认撤销',
+        tone: 'danger',
+        onConfirm: async () => {
+          try {
+            const res = await revertGitFile(activeProject, filePath, untracked);
+            if (!res.ok) throw new Error(res.error || '撤销失败');
+            showMsg(res.message || `已撤销 ${filePath}`);
+            setSelectedDiffFile(null);
+            setDiffText('');
+            await loadProjectGit(activeProject, true);
+          } catch (err) {
+            showMsg((err as Error).message, true);
+          }
+        },
+      });
     },
     [activeProject, loadProjectGit, showMsg]
   );
 
-  const handleRollbackSnapshot = async (snap: SnapshotItem) => {
-    setRollingBackId(snap.id);
-    try {
-      const res = await postJson<{ ok: boolean; error?: string }>('/api/rollback', { id: snap.id });
-      if (!res.ok) throw new Error(res.error || '回滚失败');
-      showMsg(`已回滚文件：${snap.targetPath ? folderBasename(snap.targetPath) : snap.id}`);
-      await Promise.all([loadSnapshots(), loadProjectGit(activeProject, true)]);
-    } catch (err) {
-      showMsg('回滚失败：' + (err as Error).message, true);
-    } finally {
-      setRollingBackId(null);
-    }
+  const handleRollbackSnapshot = (snap: SnapshotItem) => {
+    const targetLabel = snap.targetPath ? folderBasename(snap.targetPath) : snap.id;
+    setConfirmAction({
+      title: '确认回滚历史快照',
+      description: '将使用该快照覆盖当前磁盘文件内容。',
+      body: `确认将「${targetLabel}」回滚到此快照吗？当前未保存的本地内容将被覆盖。`,
+      confirmLabel: '确认回滚',
+      tone: 'danger',
+      onConfirm: async () => {
+        setRollingBackId(snap.id);
+        try {
+          const res = await postJson<{ ok: boolean; error?: string }>('/api/rollback', { id: snap.id });
+          if (!res.ok) throw new Error(res.error || '回滚失败');
+          showMsg(`已回滚文件：${targetLabel}`);
+          await Promise.all([loadSnapshots(), loadProjectGit(activeProject, true)]);
+        } catch (err) {
+          showMsg('回滚失败：' + (err as Error).message, true);
+        } finally {
+          setRollingBackId(null);
+        }
+      },
+    });
   };
 
   const currentPaused = Boolean(status?.settings?.emergencyPaused);
@@ -879,8 +925,18 @@ export default function App() {
     }
   };
 
+  const requestRestartService = useCallback(() => {
+    setConfirmAction({
+      title: '确认重启本地桥服务',
+      description: '重启期间进行中的 MCP 调用会短暂断开约 2 秒。',
+      body: '确认现在重启服务以重新加载配置和最新工具吗？',
+      confirmLabel: '确认重启',
+      tone: 'primary',
+      onConfirm: () => void handleRestartService(),
+    });
+  }, [handleRestartService]);
+
   const handleShutdownService = async () => {
-    setShutdownModalOpen(false);
     try {
       const data = await postJson<{ ok: boolean; error?: string }>('/api/shutdown');
       if (!data.ok) throw new Error(data.error || '无法停止服务');
@@ -1423,14 +1479,25 @@ export default function App() {
                     刷新状态
                   </span>
                 </DropdownItem>
-                <DropdownItem onSelect={() => void handleRestartService()}>
+                <DropdownItem onSelect={() => requestRestartService()}>
                   <span className="flex items-center gap-2">
                     <RiRestartLine className="size-4 text-text-secondary" />
                     重启服务
                   </span>
                 </DropdownItem>
                 <DropdownDivider />
-                <DropdownItem onSelect={() => setShutdownModalOpen(true)}>
+                <DropdownItem
+                  onSelect={() =>
+                    setConfirmAction({
+                      title: '退出本地桥服务',
+                      description: '退出后网页端 AI 将暂时无法访问本机工作区。',
+                      body: '确认完全退出服务吗？退出后可随时在顶部点击「启动本地桥」重新开启。',
+                      confirmLabel: '确认退出',
+                      tone: 'danger',
+                      onConfirm: () => void handleShutdownService(),
+                    })
+                  }
+                >
                   <span className="flex items-center gap-2 text-notification-error-foreground">
                     <RiShutDownLine className="size-4" />
                     退出服务
@@ -1673,41 +1740,36 @@ export default function App() {
         </div>
       )}
 
-      {/* Busy-Switch Guard Modal */}
-      <Modal isOpen={Boolean(busySwitchTarget)} onOpenChange={(open) => !open && setBusySwitchTarget(null)} size="sm">
+      {/* Unified Safety Confirmation Modal */}
+      <Modal isOpen={Boolean(confirmAction)} onOpenChange={(open) => !open && setConfirmAction(null)} size="sm">
         <ModalDialog>
-          <ModalHeader title="确认切换当前工作区" description="AI 刚才正在操作当前项目，切换后将立即指向新目录。" />
+          <ModalHeader
+            title={confirmAction?.title || ''}
+            description={confirmAction?.description || ''}
+            tone={confirmAction?.tone === 'danger' ? 'danger' : undefined}
+            icon={confirmAction?.tone === 'danger' ? RiDeleteBinLine : undefined}
+          />
           <ModalBody>
-            <p className="text-[13px] text-text-secondary">
-              当前工作区「{folderBasename(status?.settings?.workspace || '')}」在过去 15 秒内有 AI 调用记录。确认现在将工作区切换到「{folderBasename(busySwitchTarget || '')}」吗？
-            </p>
+            <p className="text-[13px] leading-relaxed text-text-secondary break-all">{confirmAction?.body}</p>
           </ModalBody>
           <ModalFooter>
-            <Button variant="secondary" onClick={() => setBusySwitchTarget(null)}>取消</Button>
             <Button
-              variant="primary"
+              variant="secondary"
+              autoFocus={confirmAction?.tone === 'danger'}
+              onClick={() => setConfirmAction(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant={confirmAction?.tone === 'danger' ? 'danger' : 'primary'}
               onClick={() => {
-                const target = busySwitchTarget;
-                setBusySwitchTarget(null);
-                if (target) void commitSwitchWorkspace(target);
+                const fn = confirmAction?.onConfirm;
+                setConfirmAction(null);
+                if (fn) void fn();
               }}
             >
-              确认切换
+              {confirmAction?.confirmLabel || '确认'}
             </Button>
-          </ModalFooter>
-        </ModalDialog>
-      </Modal>
-
-      {/* Shutdown Modal */}
-      <Modal isOpen={shutdownModalOpen} onOpenChange={setShutdownModalOpen} size="sm">
-        <ModalDialog>
-          <ModalHeader title="退出本地桥服务" description="退出后网页端 AI 将暂时无法访问本机工作区。" tone="danger" icon={RiDeleteBinLine} />
-          <ModalBody>
-            <p className="text-[13px] text-text-secondary">确认完全退出服务吗？退出后可随时在顶部点击「启动本地桥」重新开启。</p>
-          </ModalBody>
-          <ModalFooter>
-            <Button variant="secondary" onClick={() => setShutdownModalOpen(false)}>取消</Button>
-            <Button variant="danger" onClick={() => void handleShutdownService()}>确认退出</Button>
           </ModalFooter>
         </ModalDialog>
       </Modal>

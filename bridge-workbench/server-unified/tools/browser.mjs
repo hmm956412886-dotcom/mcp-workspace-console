@@ -11,6 +11,20 @@ const VIEWPORT_PRESETS = {
 
 const IDLE_CLOSE_MS = 10 * 60 * 1000;
 const READ_ONLY_WEB = new Set(['web_inspect', 'web_console']);
+const DEV_PORTS = [5173, 3000, 4173, 5174, 8080, 8000, 4200, 3001];
+
+async function detectLocalDevUrl() {
+  const checks = DEV_PORTS.map(async port => {
+    const url = `http://127.0.0.1:${port}/`;
+    try {
+      const r = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(250) });
+      if (r.status < 500) return url;
+    } catch {}
+    return null;
+  });
+  const found = (await Promise.all(checks)).find(Boolean);
+  return found || null;
+}
 
 // ---------------------------------------------------------------------------
 // 1. Zero-Dependency Headless Browser Auto-Discovery (Windows / macOS / Linux)
@@ -738,7 +752,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'URL to open (e.g. http://127.0.0.1:5173 or file:///...). Omit to re-inspect the current background page.' },
+        url: { type: 'string', description: 'URL to open (e.g. http://127.0.0.1:5173 or file:///...). Omit or pass "auto" to re-inspect the current page or auto-detect a running local frontend dev server.' },
         viewport: {
           description: 'Viewport preset ("desktop" 1440x900, "tablet" 768x1024, "mobile" 390x844) or custom { width, height }.',
           oneOf: [
@@ -826,7 +840,12 @@ export function createBrowserTools({ stateDir, getSettings, audit, customApprove
         customApprove,
         async execute() {
           if (name === 'web_inspect') {
-            const { report, imgBase64, mimeType } = await session.inspect(rawArgs);
+            let effectiveArgs = rawArgs;
+            if ((!rawArgs.url || rawArgs.url === 'auto') && !session.ws) {
+              const detected = await detectLocalDevUrl();
+              if (detected) effectiveArgs = { ...rawArgs, url: detected };
+            }
+            const { report, imgBase64, mimeType } = await session.inspect(effectiveArgs);
             return { summary: `${report.url} (${report.elementCount} els)`, content: buildImageContent(report, imgBase64, mimeType) };
           }
           if (name === 'web_act') {
