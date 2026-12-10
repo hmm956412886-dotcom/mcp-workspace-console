@@ -250,6 +250,58 @@ export async function startOmniBridge(options = {}) {
     res.json({ ok: true, name: 'gpt-local-bridge', version: '1.0.2', port: activePort, tools: allTools.length });
   });
 
+function adaptToolResultForClient(result, isGeminiClient) {
+  if (!isGeminiClient || !result || !Array.isArray(result.content)) return result;
+  const imageParts = result.content.filter(part => part?.type === 'image' && typeof part.data === 'string' && part.data.length > 0);
+  if (imageParts.length === 0) return result;
+
+  // Gemini's cloud MCP client (*.googleusercontent.com) drops standard MCP { type: 'image' }
+  // content blocks, but automatically decodes base64 images carried in an `imageBase64` JSON field
+  // inside a text block and forwards them directly to Gemini's multimodal vision encoder.
+  const textParts = result.content.filter(part => part?.type !== 'image');
+  const nextContent = [];
+  let embeddedPrimary = false;
+
+  for (const part of textParts) {
+    if (!embeddedPrimary && part?.type === 'text' && typeof part.text === 'string') {
+      try {
+        const parsed = JSON.parse(part.text);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const primary = imageParts[0];
+          nextContent.push({
+            type: 'text',
+            text: JSON.stringify({
+              ...parsed,
+              imageMimeType: primary.mimeType || 'image/jpeg',
+              imageBase64: primary.data,
+            }),
+          });
+          embeddedPrimary = true;
+          continue;
+        }
+      } catch {
+        // Not a JSON object text block; keep as-is and append image JSON block below.
+      }
+    }
+    nextContent.push(part);
+  }
+
+  const startIdx = embeddedPrimary ? 1 : 0;
+  for (let i = startIdx; i < imageParts.length; i++) {
+    const img = imageParts[i];
+    nextContent.push({
+      type: 'text',
+      text: JSON.stringify({
+        imageIndex: i,
+        imageMimeType: img.mimeType || 'image/jpeg',
+        imageBase64: img.data,
+      }),
+    });
+  }
+
+  return { ...result, content: nextContent };
+}
+
   app.all('/mcp', authorize, express.json({ limit: '4mb' }), async (req, res) => {
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
@@ -258,14 +310,15 @@ export async function startOmniBridge(options = {}) {
     }
 
     const clientInfo = await oauthProvider.clientsStore.getClient(req.auth.clientId);
-    const imageSupported = !clientInfo?.redirect_uris?.some(uri => new URL(uri).hostname.endsWith('.googleusercontent.com'));
-    const visibleTools = imageSupported ? allTools : allTools.filter(tool => tool.name !== 'view_image');
+    const isGeminiClient = Boolean(clientInfo?.redirect_uris?.some(uri => { try { return new URL(uri).hostname.endsWith('.googleusercontent.com'); } catch { return false; } }));
+    const mcpAppUiSupported = !isGeminiClient;
+    const visibleTools = allTools;
     const imageUri = 'ui://bridge-v3/image-preview-v2.html';
     const mimeType = 'text/html;profile=mcp-app';
     const server = new Server(
       { name: 'gpt-local-bridge', version: '1.0.2' },
       {
-        capabilities: { tools: {}, ...(imageSupported ? { resources: {} } : {}) },
+        capabilities: { tools: {}, ...(mcpAppUiSupported ? { resources: {} } : {}) },
         instructions: [
           'Connected to the user local machine via Local Bridge (Gemini + ChatGPT).',
           'Use workspace tools (list_files, read_file, write_file, edit_file, search_files) for files.',
@@ -280,8 +333,8 @@ export async function startOmniBridge(options = {}) {
     res.once('close', () => { void server.close().catch(() => {}); });
 
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: visibleTools.map(tool =>
-      imageSupported && ['view_image', 'delivery_review'].includes(tool.name) ? { ...tool, _meta: { ui: { resourceUri: imageUri } } } : tool) }));
-    if (imageSupported) {
+      mcpAppUiSupported && ['view_image', 'delivery_review'].includes(tool.name) ? { ...tool, _meta: { ui: { resourceUri: imageUri } } } : tool) }));
+    if (mcpAppUiSupported) {
       server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [{ uri: imageUri, mimeType, name: 'Local image preview' }] }));
       server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
         if (params.uri !== imageUri) throw new Error('Unknown resource');
@@ -299,17 +352,23 @@ export async function startOmniBridge(options = {}) {
         if (workspaceProblem) return blocked(workspaceProblem.message, workspaceProblem.code);
       }
 
-      if (!imageSupported && (name === 'view_image' || (name === 'delivery_review' && args.preview_image))) return blocked('Image preview is unavailable for this client.');
+      let rawResult = null;
       if (workspaceTools.has(name)) {
         const result = await workspaceTools.call(name, args, controller.signal);
-        const image = result.content?.find(part => part.type === 'image');
-        return image ? { ...result, _meta: { bridgeImage: { data: image.data, mimeType: image.mimeType } } } : result;
+        const image = mcpAppUiSupported ? result.content?.find(part => part.type === 'image') : null;
+        rawResult = image ? { ...result, _meta: { bridgeImage: { data: image.data, mimeType: image.mimeType } } } : result;
+      } else if (commandTools.has(name)) {
+        rawResult = await commandTools.call(name, args, controller.signal);
+      } else if (browserTools.has(name)) {
+        rawResult = await browserTools.call(name, args, controller.signal);
+      } else if (visionTools.has(name)) {
+        rawResult = await visionTools.call(name, args, controller.signal);
+      } else if (memoryTools.has(name)) {
+        rawResult = await memoryTools.call(name, args, controller.signal);
+      } else if (desktop.has(name)) {
+        rawResult = await desktop.call(name, args, controller.signal);
       }
-      if (commandTools.has(name)) return await commandTools.call(name, args, controller.signal);
-      if (browserTools.has(name)) return await browserTools.call(name, args, controller.signal);
-      if (visionTools.has(name)) return await visionTools.call(name, args, controller.signal);
-      if (memoryTools.has(name)) return await memoryTools.call(name, args, controller.signal);
-      if (desktop.has(name)) return await desktop.call(name, args, controller.signal);
+      if (rawResult) return adaptToolResultForClient(rawResult, isGeminiClient);
       return blocked(`Unknown tool: ${name}`, 'UNKNOWN_TOOL');
     });
 

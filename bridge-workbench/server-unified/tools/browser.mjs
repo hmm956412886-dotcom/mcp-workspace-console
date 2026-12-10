@@ -26,20 +26,31 @@ const STATIC_MIME = {
 };
 
 class LocalPreviewServer {
-  constructor(getRootFn) {
-    this.getRootFn = getRootFn;
+  constructor(getRootsFn) {
+    this.getRootsFn = getRootsFn;
+    this.activeRoot = null;
     this.server = null;
     this.port = 0;
+  }
+  getAuthorizedRoots() {
+    const raw = this.getRootsFn();
+    const list = Array.isArray(raw) ? raw : [raw];
+    return list.filter(Boolean).map(r => path.resolve(r));
+  }
+  isWithin(root, target) {
+    const rel = path.relative(root, target);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
   }
   async ensureStarted() {
     if (this.server && this.port) return this.port;
     this.server = http.createServer(async (req, res) => {
       try {
-        const root = path.resolve(this.getRootFn() || '.');
+        const roots = this.getAuthorizedRoots();
+        const root = this.activeRoot || roots[0] || path.resolve('.');
         const reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
         const rel = reqPath.replace(/^\/+/, '') || 'index.html';
         let target = path.resolve(root, rel);
-        if (!target.toLowerCase().startsWith(root.toLowerCase())) {
+        if (!this.isWithin(root, target)) {
           res.writeHead(403); res.end('Forbidden'); return;
         }
         let st = await fs.stat(target).catch(() => null);
@@ -66,11 +77,15 @@ class LocalPreviewServer {
     return this.port;
   }
   async urlForFile(absFile) {
-    const root = path.resolve(this.getRootFn() || '.');
     const resolved = path.resolve(absFile);
-    if (!resolved.toLowerCase().startsWith(root.toLowerCase())) return null;
+    const roots = this.getAuthorizedRoots();
+    // absFile is already security-validated by checkedPath(localInput, settings).
+    // Prefer an explicit workspace/extraDirectory root so sibling assets resolve cleanly;
+    // otherwise (e.g. full permission mode on another project folder) serve from the file's directory.
+    const matchedRoot = roots.find(r => this.isWithin(r, resolved)) || path.dirname(resolved);
+    this.activeRoot = matchedRoot;
     const port = await this.ensureStarted();
-    const rel = path.relative(root, resolved).split(path.sep).map(encodeURIComponent).join('/');
+    const rel = path.relative(matchedRoot, resolved).split(path.sep).map(encodeURIComponent).join('/');
     return `http://127.0.0.1:${port}/${rel}`;
   }
   async close() {
@@ -893,7 +908,7 @@ const TOOLS = [
 
 export function createBrowserTools({ stateDir, getSettings, audit, customApprove }) {
   const session = new HeadlessBrowserSession(stateDir);
-  const previewServer = new LocalPreviewServer(() => getSettings().workspace);
+  const previewServer = new LocalPreviewServer(() => { const s = getSettings(); return [s.workspace, ...(s.extraDirectories || [])]; });
   const toolSet = new Set(TOOLS.map(t => t.name));
 
   return {
