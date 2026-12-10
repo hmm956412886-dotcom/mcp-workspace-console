@@ -255,49 +255,24 @@ function adaptToolResultForClient(result, isGeminiClient) {
   const imageParts = result.content.filter(part => part?.type === 'image' && typeof part.data === 'string' && part.data.length > 0);
   if (imageParts.length === 0) return result;
 
-  // Gemini's cloud MCP client (*.googleusercontent.com) drops standard MCP { type: 'image' }
-  // content blocks, but automatically decodes base64 images carried in an `imageBase64` JSON field
-  // inside a text block and forwards them directly to Gemini's multimodal vision encoder.
+  // CRITICAL: Gemini's cloud MCP adapter (*.googleusercontent.com) drops standard { type: 'image' }
+  // blocks, and when a text block contains `imageBase64`, it replaces THAT ENTIRE text block with
+  // the decoded multimodal image. Therefore, we MUST keep all original text/metadata blocks
+  // intact first (X-Ray e1..eN refs, console errors, visualDiff, Blender Scene Graph, etc.)
+  // and emit each image in its own dedicated text JSON block!
   const textParts = result.content.filter(part => part?.type !== 'image');
-  const nextContent = [];
-  let embeddedPrimary = false;
+  const nextContent = [...textParts];
 
-  for (const part of textParts) {
-    if (!embeddedPrimary && part?.type === 'text' && typeof part.text === 'string') {
-      try {
-        const parsed = JSON.parse(part.text);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const primary = imageParts[0];
-          nextContent.push({
-            type: 'text',
-            text: JSON.stringify({
-              ...parsed,
-              imageMimeType: primary.mimeType || 'image/jpeg',
-              imageBase64: primary.data,
-            }),
-          });
-          embeddedPrimary = true;
-          continue;
-        }
-      } catch {
-        // Not a JSON object text block; keep as-is and append image JSON block below.
-      }
-    }
-    nextContent.push(part);
-  }
-
-  const startIdx = embeddedPrimary ? 1 : 0;
-  for (let i = startIdx; i < imageParts.length; i++) {
-    const img = imageParts[i];
-    nextContent.push({
-      type: 'text',
-      text: JSON.stringify({
-        imageIndex: i,
-        imageMimeType: img.mimeType || 'image/jpeg',
-        imageBase64: img.data,
-      }),
-    });
-  }
+  // Gemini cloud MCP decodes a single imageBase64 per tool response; send only the primary
+  // frame to avoid wasting Cloudflare tunnel bandwidth on additional frames that would be ignored.
+  const primary = imageParts[0];
+  nextContent.push({
+    type: 'text',
+    text: JSON.stringify({
+      imageMimeType: primary.mimeType || 'image/jpeg',
+      imageBase64: primary.data,
+    }),
+  });
 
   return { ...result, content: nextContent };
 }
@@ -325,6 +300,7 @@ function adaptToolResultForClient(result, isGeminiClient) {
           'Use run_command / start_process (powershell, python, node) with built-in UTF-8 support for scripts and batch operations.',
           'For inspecting, screenshotting, or testing local HTML files or remote web pages WITHOUT disturbing the user main screen, ALWAYS use background browser tools (web_inspect accepts http(s) URLs OR local relative paths like "index.html" via built-in invisible static server; NEVER use run_command/Start-Process to open user files in external browsers).',
           'For inspecting specific native Windows apps (even when occluded behind other windows) or Blender scenes WITHOUT disturbing the user screen, ALWAYS prefer window_list / window_capture / blender_inspect over full-desktop win_Snapshot.',
+          'Visual inspection pattern for Gemini: image-returning tools (window_capture, web_inspect, blender_inspect, view_image) deliver the rendered image directly to your vision encoder; when you ALSO need exact JSON diagnostics (DOM refs, console/network errors, layout audit), call web_inspect(screenshot: false) or web_console in parallel.',
         ].join(' '),
       },
     );

@@ -178,7 +178,7 @@ def handle(req):
             temp_cam = bpy.data.objects.new("__lb_cam__", cam_data)
             scene.collection.objects.link(temp_cam)
         scene.camera = temp_cam
-        dist = radius * 2.4
+        dist = radius * 3.15
         if view_mode == "front": temp_cam.location = center + Vector((0.0, -dist, 0.0))
         elif view_mode == "right": temp_cam.location = center + Vector((dist, 0.0, 0.0))
         elif view_mode == "top": temp_cam.location = center + Vector((0.0, -0.001, dist))

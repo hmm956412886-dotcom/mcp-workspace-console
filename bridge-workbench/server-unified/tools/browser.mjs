@@ -82,7 +82,21 @@ class LocalPreviewServer {
     // absFile is already security-validated by checkedPath(localInput, settings).
     // Prefer an explicit workspace/extraDirectory root so sibling assets resolve cleanly;
     // otherwise (e.g. full permission mode on another project folder) serve from the file's directory.
-    const matchedRoot = roots.find(r => this.isWithin(r, resolved)) || path.dirname(resolved);
+    let matchedRoot = roots.find(r => this.isWithin(r, resolved));
+    if (!matchedRoot) {
+      // Walk up to 3 levels to locate a project root (.git / package.json) so sibling assets (../assets, /shared) resolve cleanly
+      let cur = path.dirname(resolved);
+      matchedRoot = cur;
+      for (let depth = 0; depth < 3; depth++) {
+        const parent = path.dirname(cur);
+        if (!parent || parent === cur) break;
+        if (await fileExists(path.join(cur, 'package.json')) || await fileExists(path.join(cur, '.git'))) {
+          matchedRoot = cur;
+          break;
+        }
+        cur = parent;
+      }
+    }
     this.activeRoot = matchedRoot;
     const port = await this.ensureStarted();
     const rel = path.relative(matchedRoot, resolved).split(path.sep).map(encodeURIComponent).join('/');
