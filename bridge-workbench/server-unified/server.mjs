@@ -270,8 +270,8 @@ export async function startOmniBridge(options = {}) {
           'Connected to the user local machine via Local Bridge (Gemini + ChatGPT).',
           'Use workspace tools (list_files, read_file, write_file, edit_file, search_files) for files.',
           'Use run_command / start_process (powershell, python, node) with built-in UTF-8 support for scripts and batch operations.',
-          'For inspecting, screenshotting, or testing local/remote web pages WITHOUT disturbing the user main screen, ALWAYS prefer background browser tools (web_inspect, web_act, web_eval, web_console, web_close) over desktop win_Screenshot/win_Click.',
-          'For inspecting specific native Windows apps (even when occluded behind other windows) or Blender scenes WITHOUT disturbing the user screen, ALWAYS prefer window_list / window_capture / blender_inspect over full-desktop win_Screenshot.',
+          'For inspecting, screenshotting, or testing local/remote web pages WITHOUT disturbing the user main screen, ALWAYS prefer background browser tools (web_inspect, web_act, web_eval, web_console, web_close) over desktop win_Snapshot/win_Click.',
+          'For inspecting specific native Windows apps (even when occluded behind other windows) or Blender scenes WITHOUT disturbing the user screen, ALWAYS prefer window_list / window_capture / blender_inspect over full-desktop win_Snapshot.',
         ].join(' '),
       },
     );
