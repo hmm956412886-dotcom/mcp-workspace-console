@@ -62,7 +62,6 @@ import {
 import {
   Modal,
   ModalBody,
-  ModalDialog,
   ModalFooter,
   ModalHeader,
 } from '@/components/base/modal/modal';
@@ -1741,9 +1740,14 @@ export default function App() {
       )}
 
       {/* Unified Safety Confirmation Modal */}
-      <Modal isOpen={Boolean(confirmAction)} onOpenChange={(open) => !open && setConfirmAction(null)} size="sm">
-        <ModalDialog>
-          <ModalHeader
+      <Modal
+        isOpen={Boolean(confirmAction)}
+        onOpenChange={(open) => !open && setConfirmAction(null)}
+        size="sm"
+        role="alertdialog"
+        isDismissable={confirmAction?.tone !== 'danger'}
+      >
+        <ModalHeader
             title={confirmAction?.title || ''}
             description={confirmAction?.description || ''}
             tone={confirmAction?.tone === 'danger' ? 'danger' : undefined}
@@ -1770,8 +1774,7 @@ export default function App() {
             >
               {confirmAction?.confirmLabel || '确认'}
             </Button>
-          </ModalFooter>
-        </ModalDialog>
+        </ModalFooter>
       </Modal>
     </div>
   );

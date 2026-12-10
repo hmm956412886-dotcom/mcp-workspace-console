@@ -841,9 +841,13 @@ export function createBrowserTools({ stateDir, getSettings, audit, customApprove
         async execute() {
           if (name === 'web_inspect') {
             let effectiveArgs = rawArgs;
-            if ((!rawArgs.url || rawArgs.url === 'auto') && !session.ws) {
+            if (rawArgs.url === 'auto' || (!rawArgs.url && !session.ws)) {
               const detected = await detectLocalDevUrl();
-              if (detected) effectiveArgs = { ...rawArgs, url: detected };
+              if (detected) {
+                effectiveArgs = { ...rawArgs, url: detected };
+              } else if (rawArgs.url === 'auto') {
+                throw new Error('No running local frontend dev server detected on ports 5173/3000/4173/5174/8080/8000/4200/3001. Pass an explicit url.');
+              }
             }
             const { report, imgBase64, mimeType } = await session.inspect(effectiveArgs);
             return { summary: `${report.url} (${report.elementCount} els)`, content: buildImageContent(report, imgBase64, mimeType) };

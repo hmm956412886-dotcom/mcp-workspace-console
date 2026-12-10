@@ -37,7 +37,6 @@ import { Label } from '@/components/base/input/label';
 import {
   Modal,
   ModalBody,
-  ModalDialog,
   ModalFooter,
   ModalHeader,
 } from '@/components/base/modal/modal';
@@ -983,7 +982,6 @@ export const SettingsView = memo(function SettingsView({
       )}
 
       <Modal isOpen={riskModalOpen} onOpenChange={setRiskModalOpen} size="md">
-        <ModalDialog>
           <ModalHeader title="确认开启全盘模式" description="全盘模式允许 AI 访问本机任意路径，请谨慎确认。" />
           <ModalBody>
             <p className="mb-4 text-[13px] text-text-secondary">
@@ -997,11 +995,9 @@ export const SettingsView = memo(function SettingsView({
               确认并保存
             </Button>
           </ModalFooter>
-        </ModalDialog>
       </Modal>
 
       <Modal isOpen={connConfirmOpen} onOpenChange={setConnConfirmOpen} size="sm">
-        <ModalDialog>
           <ModalHeader title="应用接入方式" description="切换通道需要重启本地桥服务，正在运行的任务可能中断。" />
           <ModalBody>
             <p className="text-[13px] text-text-secondary">
@@ -1012,7 +1008,6 @@ export const SettingsView = memo(function SettingsView({
             <Button variant="secondary" onClick={() => setConnConfirmOpen(false)}>取消</Button>
             <Button variant="primary" onClick={() => void handleApplyConnection()}>确认并重启</Button>
           </ModalFooter>
-        </ModalDialog>
       </Modal>
     </>
   );
