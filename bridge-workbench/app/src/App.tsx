@@ -717,7 +717,7 @@ export default function App() {
           permissionMode: s.permissionMode,
           approvalMode: s.approvalMode,
           workspace: targetPath.trim(),
-          extraDirectories: [],
+          extraDirectories: (s.extraDirectories || []).filter(Boolean),
           publicOrigin: (s.publicOrigin || '').trim(),
           pathPrefix: (s.pathPrefix || '').trim(),
           commandTimeoutSec: Number(s.commandTimeoutSec) || 60,

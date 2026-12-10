@@ -1,6 +1,6 @@
 import { openProjectTools } from './tools/projects.mjs';
 import { openQuickTunnel } from './quick-tunnel.mjs';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -449,11 +449,25 @@ if (isEntrypoint) {
       onRestart: restart, onShutdown: () => shutdown() });
   }
   async function restart() {
-    await tunnel?.close();
+    await tunnel?.close().catch(() => {});
     tunnel = undefined;
-    await instance.close();
-    try { instance = await launch(); }
-    catch (error) { console.error(startupError(error)); await shutdown(1); }
+    await instance?.close().catch(() => {});
+    await new Promise(r => setTimeout(r, 250));
+    try {
+      const child = spawn(process.execPath, process.argv.slice(1), {
+        cwd: process.cwd(),
+        env: process.env,
+        detached: true,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      process.exit(0);
+    } catch (error) {
+      console.error('Process respawn failed, falling back to in-process launch:', error?.message || error);
+      try { instance = await launch(); }
+      catch (err2) { console.error(startupError(err2)); await shutdown(1); }
+    }
   }
   process.once('SIGINT', () => void shutdown());
   process.once('SIGTERM', () => void shutdown());

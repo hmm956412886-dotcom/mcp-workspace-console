@@ -144,6 +144,7 @@ export const SettingsView = memo(function SettingsView({
   const [setupRequirements, setSetupRequirements] = useState('');
   const [desktopComponentVisible, setDesktopComponentVisible] = useState(false);
   const [desktopComponentResult, setDesktopComponentResult] = useState('');
+  const [showSetupInstaller, setShowSetupInstaller] = useState(false);
 
   const syncForm = useCallback((data: BridgeStatus) => {
     const s = data.settings;
@@ -156,8 +157,16 @@ export const SettingsView = memo(function SettingsView({
     setCommandTimeoutSec(String(s.commandTimeoutSec ?? 60));
     setAccessTokenDays(String(s.accessTokenDays ?? 7));
     const origin = s.publicOrigin || '';
-    setConnMode(s.installerConnection === 'quick' ? 'quick' : origin ? 'existing' : 'local');
+    const mode: ConnectionMode = s.installerConnection === 'quick' ? 'quick' : origin ? 'existing' : 'local';
+    setConnMode(mode);
     setConnOrigin(origin);
+    setSetupConn(mode);
+    setSetupOrigin(origin);
+    setSetupWorkspace(s.workspace || '');
+    setSetupDesktop(Boolean(data.desktop?.available));
+    setSetupPython(Boolean(s.permissionMode !== 'readonly'));
+    setSetupWrite(s.permissionMode !== 'readonly');
+    setSetupCommands(s.permissionMode !== 'readonly');
     initializedRef.current = true;
   }, []);
 
@@ -882,11 +891,44 @@ export const SettingsView = memo(function SettingsView({
                 )}
               </section>
 
+              <section className="rounded-2xl border border-separator-border bg-background-primary-default p-6 shadow-card">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-text-primary">全局运行组件（所有工作区通用）</h2>
+                    <p className="mt-1 text-[12.5px] text-text-secondary">
+                      所有组件均安装在 Local Bridge 程序目录中，切换任意项目文件夹后自动生效，无需重复安装或重新配置。
+                    </p>
+                  </div>
+                  {desktopEnv?.configured && desktopEnv?.firstSetup && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setShowSetupInstaller((v) => !v)}
+                    >
+                      {showSetupInstaller ? '收起全局安装器' : '重新运行全局安装器'}
+                    </Button>
+                  )}
+                </div>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Chip color={status?.desktop?.available ? 'lime' : 'yellow'}>
+                    Windows 桌面组件：{status?.desktop?.available ? `全局就绪 (${status.desktop.toolCount ?? 0} 工具)` : '未启用'}
+                  </Chip>
+                  <Chip color="lime">
+                    无打扰视觉引擎：全局就绪（单窗 / 浏览器 / Blender）
+                  </Chip>
+                  <Chip color="neutral">
+                    当前服务工作区：{status?.settings?.workspace || '未设置'}
+                  </Chip>
+                </div>
+              </section>
+
               {desktopComponentVisible && (
                 <section className="rounded-2xl border border-separator-border bg-background-primary-default p-6 shadow-card">
                   <h2 className="text-[15px] font-semibold text-text-primary">Windows 桌面组件</h2>
                   <p className="mt-1 text-[12.5px] text-text-secondary">
-                    安装 Windows MCP 0.8.5 并确保启动环境可找到 windows-mcp.exe，再回来重新检测。
+                    {status?.desktop?.available
+                      ? `已全局安装并启用（${status.desktop.toolCount ?? 0} 个桌面自动化工具），切换任何工作区均可直接使用，无需重新安装。`
+                      : '安装 Windows MCP 0.8.5 到本地桥安装目录并确保启动环境可找到 windows-mcp.exe，再回来重新检测。'}
                   </p>
                   <div className="mt-4 flex flex-wrap gap-2">
                     <Button
@@ -908,9 +950,9 @@ export const SettingsView = memo(function SettingsView({
                 </section>
               )}
 
-              {desktopEnv?.firstSetup && (
+              {desktopEnv?.firstSetup && (!desktopEnv?.configured || showSetupInstaller) && (
                 <section className="rounded-2xl border border-separator-border bg-background-primary-default p-6 shadow-card">
-                  <h2 className="text-[15px] font-semibold text-text-primary">初始化安装选项</h2>
+                  <h2 className="text-[15px] font-semibold text-text-primary">全局组件安装器（所有工作区共用）</h2>
                   <div className="mt-4 flex flex-col gap-3">
                     <Checkbox isSelected={setupPython} onChange={setSetupPython}>Python · 运行 Python 脚本</Checkbox>
                     <Checkbox isSelected={setupDesktop} onChange={setSetupDesktop}>桌面操作 · 让 AI 与 Windows 界面交互</Checkbox>
@@ -925,9 +967,9 @@ export const SettingsView = memo(function SettingsView({
                       <SelectItem id="existing">使用我已有的 HTTPS 地址</SelectItem>
                     </Select>
                     <div>
-                      <Label>工作区文件夹</Label>
+                      <Label>默认工作区文件夹（可随时在左侧栏切换，不影响已装组件）</Label>
                       <div className="flex gap-2">
-                        <InputBase value={setupWorkspace} onChange={(e) => setSetupWorkspace(e.target.value)} placeholder="默认使用安装目录里的 workspaces" className="flex-1 font-mono" />
+                        <InputBase value={setupWorkspace} onChange={(e) => setSetupWorkspace(e.target.value)} placeholder="填写或选择任意项目目录" className="flex-1 font-mono" />
                         <Button
                           variant="secondary"
                           onClick={async () => {
