@@ -19,6 +19,7 @@ import { createOmniOAuthProvider } from './oauth-provider.mjs';
 import { getWorkspaceProblem, loadSettings, recordSettingsBackup, saveSettings } from './settings.mjs';
 import { blocked, protectStateDirectory } from './security.mjs';
 import { createCommandTools } from './tools/commands.mjs';
+import { createBrowserTools } from './tools/browser.mjs';
 import { createDesktopTools } from './tools/desktop.mjs';
 import { createWorkspaceTools } from './tools/workspace.mjs';
 
@@ -146,11 +147,17 @@ export async function startOmniBridge(options = {}) {
     audit,
     customApprove: options.customApprove,
   });
+  const browserTools = createBrowserTools({
+    stateDir,
+    getSettings,
+    audit,
+    customApprove: options.customApprove,
+  });
   const memoryTools = { tools: [], has: () => false, listAll: () => ({ items: [], checkpoints: [], totalItems: 0, totalCheckpoints: 0 }) };
 
   const allTools = projectProblem
     ? workspaceTools.tools.filter(tool => tool.annotations?.readOnlyHint)
-    : [...workspaceTools.tools, ...commandTools.tools, ...memoryTools.tools, ...desktop.tools];
+    : [...workspaceTools.tools, ...commandTools.tools, ...browserTools.tools, ...memoryTools.tools, ...desktop.tools];
 
   const app = express();
   app.disable('x-powered-by');
@@ -255,6 +262,7 @@ export async function startOmniBridge(options = {}) {
           'Connected to the user local machine via Local Bridge (Gemini + ChatGPT).',
           'Use workspace tools (list_files, read_file, write_file, edit_file, search_files) for files.',
           'Use run_command / start_process (powershell, python, node) with built-in UTF-8 support for scripts and batch operations.',
+          'For inspecting, screenshotting, or testing local/remote web pages WITHOUT disturbing the user main screen, ALWAYS prefer background browser tools (web_inspect, web_act, web_eval, web_console, web_close) over desktop win_Screenshot/win_Click.',
         ].join(' '),
       },
     );
@@ -289,6 +297,7 @@ export async function startOmniBridge(options = {}) {
         return image ? { ...result, _meta: { bridgeImage: { data: image.data, mimeType: image.mimeType } } } : result;
       }
       if (commandTools.has(name)) return await commandTools.call(name, args, controller.signal);
+      if (browserTools.has(name)) return await browserTools.call(name, args, controller.signal);
       if (memoryTools.has(name)) return await memoryTools.call(name, args, controller.signal);
       if (desktop.has(name)) return await desktop.call(name, args, controller.signal);
       return blocked(`Unknown tool: ${name}`, 'UNKNOWN_TOOL');
@@ -327,6 +336,7 @@ export async function startOmniBridge(options = {}) {
       httpServer.close(() => resolve());
       httpServer.closeAllConnections?.();
     });
+    await browserTools.close().catch(() => {});
     await desktop.close().catch(() => {});
     projectTools.store.close();
     await oauthProvider.close();
