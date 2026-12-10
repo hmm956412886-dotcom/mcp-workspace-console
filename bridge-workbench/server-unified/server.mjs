@@ -347,6 +347,7 @@ export async function startOmniBridge(options = {}) {
       httpServer.closeAllConnections?.();
     });
     await browserTools.close().catch(() => {});
+    await visionTools.close().catch(() => {});
     await desktop.close().catch(() => {});
     projectTools.store.close();
     await oauthProvider.close();

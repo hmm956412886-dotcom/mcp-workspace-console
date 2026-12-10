@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { blocked, gateAction } from '../security.mjs';
+import { buildImageContent, fileExists, runGatedTool } from './tool-kit.mjs';
 
 const VIEWPORT_PRESETS = {
   desktop: { width: 1440, height: 900, mobile: false, scale: 1 },
@@ -16,15 +16,6 @@ const READ_ONLY_WEB = new Set(['web_inspect', 'web_console']);
 // 1. Zero-Dependency Headless Browser Auto-Discovery (Windows / macOS / Linux)
 //    Prefers Playwright's chrome-headless-shell (fastest, 0 GUI) -> Chrome -> Edge
 // ---------------------------------------------------------------------------
-async function fileExists(p) {
-  if (!p) return false;
-  try {
-    return (await fs.stat(p)).isFile();
-  } catch {
-    return false;
-  }
-}
-
 async function findPlaywrightBinary(localAppData, prefix, subPath) {
   if (!localAppData) return null;
   const root = path.join(localAppData, 'ms-playwright');
@@ -577,7 +568,7 @@ class HeadlessBrowserSession {
     return res.result?.value;
   }
 
-  async inspect({ url, viewport, annotate = true, screenshot = true, fullPage = false, waitMs = 450, savePath } = {}) {
+  async inspect({ url, viewport, annotate = true, screenshot = true, fullPage = false, format = 'jpeg', waitMs = 0, savePath } = {}) {
     await this.ensureStarted();
     if (viewport !== undefined) {
       await this.setViewport(resolveViewport(viewport));
@@ -587,22 +578,26 @@ class HeadlessBrowserSession {
     } else if (waitMs > 0) {
       await new Promise(resolve => setTimeout(resolve, Math.min(waitMs, 10_000)));
     }
+    // Wait 2 animation frames for crisp layout settle with ~16-32ms instead of blind 350ms sleeps
+    await this.evalJson('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))').catch(() => {});
 
     const xray = await this.evalJson(`${XRAY_SCAN_JS}(${Boolean(annotate && screenshot)})`);
+    const usePng = format === 'png';
+    const mimeType = usePng ? 'image/png' : 'image/jpeg';
     let imgBase64 = null;
     let screenshotPath = null;
     try {
       if (screenshot) {
         const shot = await this.cdp.send('Page.captureScreenshot', {
-          format: 'png',
+          format: usePng ? 'png' : 'jpeg',
+          ...(usePng ? {} : { quality: 82 }),
           fromSurface: true,
           captureBeyondViewport: Boolean(fullPage),
         }, 20_000);
         imgBase64 = shot.data || null;
-        if (imgBase64) {
-          const shotsDir = path.join(this.stateDir, 'browser-shots');
-          await fs.mkdir(shotsDir, { recursive: true });
-          const target = savePath ? path.resolve(savePath) : path.join(shotsDir, 'latest.png');
+        if (imgBase64 && savePath) {
+          const target = path.resolve(savePath);
+          await fs.mkdir(path.dirname(target), { recursive: true });
           await fs.writeFile(target, Buffer.from(imgBase64, 'base64'));
           screenshotPath = target;
         }
@@ -628,14 +623,16 @@ class HeadlessBrowserSession {
           networkFailuresCount: this.networkFailures.length,
           networkFailures: this.networkFailures.slice(-15),
         },
+        mimeType,
         screenshotPath,
         screenshotBytes: imgBase64 ? Math.floor((imgBase64.length * 3) / 4) : 0,
       },
       imgBase64,
+      mimeType,
     };
   }
 
-  async act({ action, ref, selector, text, key, clear = false, deltaY = 600, value, waitMs = 350, annotate = true, screenshot = true } = {}) {
+  async act({ action, ref, selector, text, key, clear = false, deltaY = 600, value, waitMs = 0, annotate = true, screenshot = true, format = 'jpeg' } = {}) {
     await this.ensureStarted();
     const targetExpr = ref
       ? `document.querySelector('[data-lb-ref="${String(ref).replace(/"/g, '')}"]')`
@@ -700,7 +697,7 @@ class HeadlessBrowserSession {
       throw new Error(`Unsupported action: ${action}`);
     }
 
-    return await this.inspect({ annotate, screenshot, waitMs });
+    return await this.inspect({ annotate, screenshot, waitMs, format });
   }
 
   async close() {
@@ -818,62 +815,44 @@ export function createBrowserTools({ stateDir, getSettings, audit, customApprove
   return {
     tools: TOOLS,
     has: name => toolSet.has(name),
-    async call(name, rawArgs = {}, signal) {
-      const started = Date.now();
-      const settings = getSettings();
-      const kind = READ_ONLY_WEB.has(name) ? 'read' : 'execute';
-      const verdict = await gateAction({ tool: name, args: rawArgs, kind, settings, signal, customApprove });
-      if (!verdict.allow) {
-        audit.record({ tool: name, args: rawArgs, outcome: verdict.code, ok: false, reason: verdict.message, durationMs: Date.now() - started });
-        return blocked(verdict.message, verdict.code);
-      }
-
-      try {
-        if (name === 'web_inspect') {
-          const { report, imgBase64 } = await session.inspect(rawArgs);
-          const content = [{ type: 'text', text: JSON.stringify(report, null, 2) }];
-          if (imgBase64) content.push({ type: 'image', data: imgBase64, mimeType: 'image/png' });
-          audit.record({ tool: name, args: rawArgs, outcome: 'ok', ok: true, summary: `${report.url} (${report.elementCount} els)`, durationMs: Date.now() - started });
-          return { content };
-        }
-        if (name === 'web_act') {
-          const { report, imgBase64 } = await session.act(rawArgs);
-          const content = [{ type: 'text', text: JSON.stringify(report, null, 2) }];
-          if (imgBase64) content.push({ type: 'image', data: imgBase64, mimeType: 'image/png' });
-          audit.record({ tool: name, args: rawArgs, outcome: 'ok', ok: true, summary: `${rawArgs.action} ${rawArgs.ref || rawArgs.selector || ''}`.trim(), durationMs: Date.now() - started });
-          return { content };
-        }
-        if (name === 'web_eval') {
-          await session.ensureStarted();
-          const value = await session.evalJson(String(rawArgs.expression || ''));
-          audit.record({ tool: name, args: rawArgs, outcome: 'ok', ok: true, durationMs: Date.now() - started });
-          return { content: [{ type: 'text', text: JSON.stringify({ ok: true, value }, null, 2) }] };
-        }
-        if (name === 'web_console') {
-          const logs = rawArgs.onlyErrors
-            ? session.consoleLogs.filter(l => l.level === 'error' || l.level === 'warning')
-            : [...session.consoleLogs];
-          const out = {
-            ok: true,
-            consoleLogs: logs,
-            pageErrors: [...session.pageErrors],
-            networkFailures: [...session.networkFailures],
-          };
-          if (rawArgs.clear) session.clearDiagnostics();
-          audit.record({ tool: name, args: rawArgs, outcome: 'ok', ok: true, durationMs: Date.now() - started });
-          return { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] };
-        }
-        if (name === 'web_close') {
-          await session.close();
-          audit.record({ tool: name, args: rawArgs, outcome: 'ok', ok: true, durationMs: Date.now() - started });
-          return { content: [{ type: 'text', text: JSON.stringify({ ok: true, closed: true }) }] };
-        }
-        return blocked(`Unknown browser tool: ${name}`, 'UNKNOWN_TOOL');
-      } catch (err) {
-        const msg = err?.message || String(err);
-        audit.record({ tool: name, args: rawArgs, outcome: 'error', ok: false, reason: msg, durationMs: Date.now() - started });
-        return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, error: msg }) }] };
-      }
+    call(name, rawArgs = {}, signal) {
+      return runGatedTool({
+        tool: name,
+        args: rawArgs,
+        kind: READ_ONLY_WEB.has(name) ? 'read' : 'execute',
+        getSettings,
+        audit,
+        signal,
+        customApprove,
+        async execute() {
+          if (name === 'web_inspect') {
+            const { report, imgBase64, mimeType } = await session.inspect(rawArgs);
+            return { summary: `${report.url} (${report.elementCount} els)`, content: buildImageContent(report, imgBase64, mimeType) };
+          }
+          if (name === 'web_act') {
+            const { report, imgBase64, mimeType } = await session.act(rawArgs);
+            return { summary: `${rawArgs.action} ${rawArgs.ref || rawArgs.selector || ''}`.trim(), content: buildImageContent(report, imgBase64, mimeType) };
+          }
+          if (name === 'web_eval') {
+            await session.ensureStarted();
+            const value = await session.evalJson(String(rawArgs.expression || ''));
+            return { content: [{ type: 'text', text: JSON.stringify({ ok: true, value }, null, 2) }] };
+          }
+          if (name === 'web_console') {
+            const logs = rawArgs.onlyErrors
+              ? session.consoleLogs.filter(l => l.level === 'error' || l.level === 'warning')
+              : [...session.consoleLogs];
+            const out = { ok: true, consoleLogs: logs, pageErrors: [...session.pageErrors], networkFailures: [...session.networkFailures] };
+            if (rawArgs.clear) session.clearDiagnostics();
+            return { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] };
+          }
+          if (name === 'web_close') {
+            await session.close();
+            return { content: [{ type: 'text', text: JSON.stringify({ ok: true, closed: true }) }] };
+          }
+          throw new Error(`Unknown browser tool: ${name}`);
+        },
+      });
     },
     async close() {
       await session.close();
